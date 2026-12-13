@@ -790,7 +790,6 @@ function applyPose(rig: Rig, target: Pose, dt: number) {
 
 // ---------- world layout ----------
 interface Spot { x: number; z: number; y: number; face: number; activity: Activity }
-const CANDIDATE_SPOT = { x: -6, z: 4.7 };
 const SCOUT_POS = { x: -13.5, z: 4.1 };
 const DESK_POS = { x: 16, z: -11.6 };
 const MIRROR_POS = { x: -13.7, z: -13.6 };

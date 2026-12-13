@@ -53,6 +53,14 @@ const stateSchema = z.object({
       turn: z.number().int().min(0).max(10),
       message: z.string().max(300),
       lastDelta: z.number().min(-50).max(50),
+      // 가위바위보 심리전 (구 세이브에는 없어 optional, 클라이언트 마이그레이션에서 채움)
+      nextThrow: z.enum(["scissors", "rock", "paper"]).optional(),
+      tellHand: z.enum(["scissors", "rock", "paper"]).optional(),
+      history: z.array(z.enum(["scissors", "rock", "paper"])).max(10).optional(),
+      lastPlayer: z.enum(["scissors", "rock", "paper"]).optional(),
+      lastOpponent: z.enum(["scissors", "rock", "paper"]).optional(),
+      lastResult: z.enum(["win", "draw", "lose"]).optional(),
+      streak: z.number().int().min(0).max(10).optional(),
     })
     .nullable(),
   albums: z

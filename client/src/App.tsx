@@ -30,6 +30,22 @@ type ChartBaseline, type ChartResult, type GenreMix, type StoryChoice
 // ---------- types ----------
 type Schedule = "vocal" | "dance" | "charm" | "rest" | "promo";
 type Grade = "일반" | "우수" | "희귀";
+// 영입 심리전은 가위바위보 대결이다. 멘트 내용은 전부 그럴싸하고,
+// 승패(가시적 근거 표시)가 영입 에너지를 올리거나 "흥미를 잃게" 만든다.
+type Hand = "scissors" | "rock" | "paper";
+type RpsResult = "win" | "draw" | "lose";
+interface Negotiation {
+  affection: number; // 영입 에너지 게이지
+  turn: number; message: string; lastDelta: number;
+  nextThrow?: Hand; // 상대가 이번 턴 낼 수 (미리 굴려 두고 단서로 흘린다)
+  tellHand?: Hand; // 표정/몸짓 단서가 가리키는 수 (가끔 빗나간다)
+  history?: Hand[]; // 상대가 지금까지 낸 수
+  lastPlayer?: Hand; lastOpponent?: Hand; lastResult?: RpsResult;
+  streak?: number; // 연속 승리 수 (보너스)
+}
+interface NegDuel {
+  id: number; player: Hand; opponent: Hand; result: RpsResult; delta: number;
+}
 interface Candidate {
   id: string; name: string; age: number; personality: string; interest: string;
   grade: Grade; vocal: number; dance: number; charm: number; potential: number; look: Look;
@@ -55,7 +71,7 @@ interface Album {
 interface GameState {
   version: 7; money: number; day: number; fame: number; debuted: boolean; groupName: string;
   members: Member[]; candidate: Candidate | null;
-  negotiation: { affection: number; turn: number; message: string; lastDelta: number } | null;
+  negotiation: Negotiation | null;
   albums: Album[]; history: { day: number; fame: number; income: number }[];
   bills: { day: number; rent: number; living: number; total: number }[];
   log: string[]; lastAlbumDay: number; gameOver: boolean; muted: boolean;
@@ -110,8 +126,22 @@ const TRAINEE_PRACTICE_MULT = 1.6;
 const DEBUTED_PRACTICE_MULT = 0.22;
 const LIVING_PER_MEMBER = 30;
 const MAX_MEMBERS = 5;
-const NEG_TURNS = 5;
-const NEG_TARGET = 70;
+// 가위바위보 심리전 밸런스: 6턴 안에 영입 에너지 80.
+// 단서(표정·성격 경향·직전 패턴)를 읽으면 약 6할, 무작위면 약 2할 성공하는 난이도.
+const NEG_TURNS = 6;
+const NEG_TARGET = 80;
+const NEG_WIN = 24; // + 연속 승리 보너스 최대 +8
+const NEG_DRAW = 7;
+const NEG_LOSE = 14;
+const HANDS: { key: Hand; emoji: string; label: string; beats: Hand }[] = [
+  { key: "scissors", emoji: "✌️", label: "가위", beats: "paper" },
+  { key: "rock", emoji: "✊", label: "바위", beats: "scissors" },
+  { key: "paper", emoji: "✋", label: "보", beats: "rock" },
+];
+const handOf = (h: Hand) => HANDS.find((x) => x.key === h)!;
+const counterOf = (h: Hand): Hand => HANDS.find((x) => x.beats === h)!.key;
+const rpsResult = (player: Hand, opponent: Hand): RpsResult =>
+  player === opponent ? "draw" : handOf(player).beats === opponent ? "win" : "lose";
 const DEBUT_COST = 50;
 const DEBUT_AVG_STAT = 35;
 const AGE_UP_DAYS = 180; // 프로토타입 가속: 6개월마다 +1세
@@ -192,13 +222,15 @@ const INTERESTS: Record<string, { good: string; bad: string }> = {
 const INTERESTS_F = ["노래방", "댄스영상", "패션", "맛집", "게임", "독서", "운동", "사진", "작곡", "요리"];
 const INTERESTS_M = ["노래방", "댄스영상", "패션", "맛집", "게임", "운동", "축구", "작곡", "농구", "요리"];
 
-const NEUTRAL_CHOICES = [
-  "회사 소개 자료를 건네며 천천히 살펴보라고 한다",
-  "연습실 위치와 시설을 간단히 안내한다",
-  "궁금한 점이 있으면 편하게 물어보라고 한다",
-  "다른 연습생들의 하루 일과를 설명한다",
-  "명함을 건네고 연락처를 교환한다",
-];
+// 성격별 선호 수 — 완전 운빨이 되지 않게 주는 약한 경향 단서 (선호 수 확률 약 46%)
+const PERSONALITY_HAND: Record<string, { hand: Hand; text: string }> = {
+  "열정형": { hand: "rock", text: "직진 기질이라 바위를 자주 내는 편이에요" },
+  "차분형": { hand: "paper", text: "감싸 안듯 보를 자주 내는 편이에요" },
+  "솔직형": { hand: "scissors", text: "날카롭게 가위를 자주 내는 편이에요" },
+  "몽상형": { hand: "paper", text: "손짓이 커서 보를 자주 내는 편이에요" },
+  "다정형": { hand: "scissors", text: "섬세하게 가위를 자주 내는 편이에요" },
+  "승부욕형": { hand: "rock", text: "지고는 못 살아 바위를 자주 내는 편이에요" },
+};
 
 const NAMES_F = ["서연", "지우", "하린", "유나", "채원", "민서", "수아", "예린", "다은", "소율", "나연", "지민", "하윤", "서아", "윤서", "가은", "리안", "태희", "보라", "슬기", "아인", "연우", "혜린", "주아"];
 const NAMES_M = ["준서", "도현", "지훈", "현우", "태민", "재민", "승현", "우진", "건우", "시우", "연준", "하준", "이준", "수호", "진우", "동현", "민규", "성민", "준혁", "예준", "지호", "현준", "태윤", "재윤"];
@@ -454,6 +486,18 @@ function migrateState(raw: unknown): GameState {
     fandom: r.debuted ? (m.fandom ?? legacyFandom / Math.max(1, rawMembers.length)) : 0,
     look: { ...m.look, gender: m.look.gender ?? "female" as Gender },
   }));
+  const candidate = r.candidate
+    ? { ...r.candidate, look: { ...r.candidate.look, gender: r.candidate.look.gender ?? "female" as Gender } }
+    : null;
+  // 가위바위보 심리전 이전 세이브: 진행 중이던 대화는 상대 수/단서를 새로 굴려 이어간다
+  const migratedNextThrow = candidate ? (r.negotiation?.nextThrow ?? rollOpponentThrow(candidate)) : undefined;
+  const negotiation: Negotiation | null = r.negotiation && candidate
+    ? {
+        history: [], streak: 0, ...r.negotiation,
+        nextThrow: migratedNextThrow,
+        tellHand: r.negotiation.tellHand ?? (migratedNextThrow ? rollTellHand(migratedNextThrow) : undefined),
+      }
+    : null;
   return {
     ...base, ...r, version: 7,
     members,
@@ -461,9 +505,8 @@ function migrateState(raw: unknown): GameState {
     building: r.building ?? 1,
     offers: r.offers ?? [],
     lastManualPromoDay: r.lastManualPromoDay ?? 0,
-    candidate: r.candidate
-      ? { ...r.candidate, look: { ...r.candidate.look, gender: r.candidate.look.gender ?? "female" as Gender } }
-      : null,
+    candidate,
+    negotiation,
     staff: { ...base.staff, ...(r.staff ?? {}) },
     facilities: { ...base.facilities, ...(r.facilities ?? {}) },
     best: { ...base.best, ...(r.best ?? {}) },
@@ -494,29 +537,106 @@ function migrateState(raw: unknown): GameState {
   };
 }
 
-// 심리전 선택지: 성격/관심사 힌트를 읽으면 맞힐 수 있게 구성
-interface Choice { text: string; kind: "good" | "neutral" | "bad" }
-function negotiationChoices(c: Candidate, turn: number): Choice[] {
+// 가위바위보 심리전 선택지: 멘트 3개는 전부 그럴싸해서 내용만으로는 정답을 알 수 없다.
+// 각 멘트 앞의 가위/바위/보가 실제 수이고, 상대 수와의 승패가 영입 에너지를 결정한다.
+// 멘트를 잘못 고른 개념 = 상대에게 지는 수를 골라 흥미를 잃는 것. 가위바위보는 그 근거 표시다.
+interface Choice { text: string; hand: Hand }
+function negotiationLines(c: Candidate): string[] {
   const p = PERSONALITIES[c.personality]!;
-  const interest = INTERESTS[c.interest]!;
-  const focusInterest = turn % 2 === 1;
-  const variant = turn >= 2 ? 1 : 0;
-  const good: Choice = focusInterest
-    ? { text: interest.good, kind: "good" }
-    : { text: p.good[variant], kind: "good" };
-  const bad: Choice = focusInterest
-    ? { text: interest.bad, kind: "bad" }
-    : { text: p.bad[variant], kind: "bad" };
-  const neutral: Choice = { text: NEUTRAL_CHOICES[(turn + c.name.length) % NEUTRAL_CHOICES.length]!, kind: "neutral" };
-  const arr = [good, neutral, bad];
-  // 후보+턴 기준 결정적 셔플 (리렌더에도 순서 고정)
-  let seed = turn * 7 + c.name.charCodeAt(0) + c.age;
-  for (let i = arr.length - 1; i > 0; i--) {
-    seed = (seed * 31 + 17) % 997;
-    const j = seed % (i + 1);
-    [arr[i], arr[j]] = [arr[j]!, arr[i]!];
+  return [
+    p.good[0],
+    p.good[1],
+    INTERESTS[c.interest]!.good,
+    "데뷔까지의 단계별 육성 계획을 차분히 설명한다",
+    "보컬·춤 전문 트레이너의 맞춤 레슨을 약속한다",
+    "숙소와 식사, 휴식 시간까지 확실히 보장하겠다고 한다",
+    "팬들과 소통할 콘텐츠를 함께 기획하자고 제안한다",
+    "개인 무대와 자작곡 발표 기회까지 이야기한다",
+    "무리하지 않는 스케줄로 건강을 챙기겠다고 한다",
+    "선배 멤버들이 멘토처럼 도와줄 거라고 소개한다",
+    "방송 출연 기회를 단계적으로 넓혀가자고 한다",
+    "계약 조건을 투명하게 공개하고 궁금한 점에 답한다",
+    "연습실 시설을 직접 보여주며 하루 일과를 설명한다",
+    "지금 모습 그대로의 매력을 존중하겠다고 말한다",
+    "함께 성장할 동료들과의 팀워크를 강조한다",
+    "목표는 정상이라며, 함께 도전하자고 응원한다",
+    "실력으로 증명할 무대를 차근차근 준비하자고 한다",
+    "힘든 점까지 숨기지 않고 솔직하게 이야기한다",
+  ];
+}
+function negotiationChoices(c: Candidate, turn: number): Choice[] {
+  const lines = negotiationLines(c);
+  const seed = c.name.charCodeAt(0) + c.age;
+  // 가위/바위/보 고정 순서에 서로 다른 그럴싸한 멘트를 붙인다 (턴마다 멘트 교체)
+  return HANDS.map((h, i) => ({
+    hand: h.key,
+    text: lines[(seed + turn * 3 + i * 5) % lines.length]!,
+  }));
+}
+
+// 상대 수 생성: 성격 선호 수(약 46%) + 직전 패턴(이기면 반복, 지면 대표 수의 카운터로 교체 경향)
+function rollOpponentThrow(
+  c: Candidate,
+  last?: { player: Hand; opponent: Hand; result: RpsResult },
+): Hand {
+  const preferred = PERSONALITY_HAND[c.personality]?.hand ?? "rock";
+  const weights: number[] = HANDS.map((h) => (h.key === preferred ? 0.46 : 0.27));
+  if (last) {
+    const boost = (hand: Hand, amount: number) => {
+      const i = HANDS.findIndex((h) => h.key === hand);
+      weights[i] = (weights[i] ?? 0) + amount;
+    };
+    if (last.result === "lose") boost(last.opponent, 0.25); // 상대가 이김 → 기세로 같은 수 반복 경향
+    else if (last.result === "win") boost(counterOf(last.player), 0.25); // 상대가 짐 → 대표 수를 이기는 수로 교체 경향
+    else boost(counterOf(last.player), 0.15); // 비김 → 교체 경향 약하게
   }
-  return arr;
+  const total = weights.reduce((a, b) => a + b, 0);
+  let roll = Math.random() * total;
+  for (let i = 0; i < HANDS.length; i++) {
+    roll -= weights[i] ?? 0;
+    if (roll <= 0) return HANDS[i]!.key;
+  }
+  return HANDS[HANDS.length - 1]!.key;
+}
+// 표정/몸짓 단서: 실제 다음 수와 약 58% 일치한다. 나머지는 빗나가는 페이크.
+function rollTellHand(nextThrow: Hand): Hand {
+  if (Math.random() < 0.58) return nextThrow;
+  return pick(HANDS.filter((h) => h.key !== nextThrow)).key;
+}
+const TELL_TEXT: Record<Hand, string[]> = {
+  scissors: [
+    "손가락을 까딱이며 뭔가를 자르듯 리듬을 타고 있어요.",
+    "검지와 중지를 번갈아 톡톡 두드리고 있어요.",
+    "손가락으로 작은 가위질을 하며 생각에 잠겼어요.",
+  ],
+  rock: [
+    "주먹을 꽉 쥐고 결심한 듯 바라보고 있어요.",
+    "손을 단단히 말아쥐고 어깨에 힘이 들어갔어요.",
+    "주먹을 무릎에 꾹 누르며 집중하고 있어요.",
+  ],
+  paper: [
+    "손바닥을 펴 보이며 천천히 이야기하고 있어요.",
+    "손을 활짝 펴고 제스처가 커졌어요.",
+    "손바닥으로 공기를 감싸듯 부드럽게 움직여요.",
+  ],
+};
+const tellTextOf = (neg: Negotiation, candidate: Candidate) => {
+  const tell = neg.tellHand ?? PERSONALITY_HAND[candidate.personality]?.hand ?? "rock";
+  const variants = TELL_TEXT[tell];
+  return variants[(neg.turn + candidate.name.length) % variants.length]!;
+};
+// 직전 패턴 힌트 — 상대 수 생성 규칙과 같은 방향을 알려주는 약한 단서
+function patternHintOf(neg: Negotiation): string {
+  if (!neg.lastResult || !neg.lastOpponent || !neg.lastPlayer) {
+    return "아직 패턴이 없어요. 첫 수는 성격 경향과 표정 단서를 참고하세요.";
+  }
+  if (neg.lastResult === "lose") {
+    return `기세가 오른 상대는 같은 수(${handOf(neg.lastOpponent).emoji} ${handOf(neg.lastOpponent).label})를 반복할지도 몰라요.`;
+  }
+  if (neg.lastResult === "win") {
+    return `방금 진 상대는 대표님의 지난 수(${handOf(neg.lastPlayer).emoji} ${handOf(neg.lastPlayer).label})를 이기는 수로 바꿀지도 몰라요.`;
+  }
+  return "비긴 상대는 다음 수를 바꿀 가능성이 있어요.";
 }
 
 
@@ -1004,7 +1124,9 @@ export function App() {
   const [playerPos, setPlayerPos] = useState({ x: 0, z: 2.7 });
   const [timePhase, setTimePhase] = useState(0.36);
   const [weather, setWeather] = useState<Weather>("sunny");
-  const [negStreak, setNegStreak] = useState(0);
+  const [negDuel, setNegDuel] = useState<NegDuel | null>(null); // 가위바위보 대결 연출 (결과 적용 전)
+  const negDuelTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(negDuelTimer.current), []);
   const [funTab, setFunTab] = useState<FunTab>("game");
   const [memberStoryId, setMemberStoryId] = useState<string | null>(null);
   const [chartNotice, setChartNotice] = useState<ChartResult | null>(null);
@@ -1207,14 +1329,15 @@ export function App() {
 
   const startNegotiation = () => {
     if (!game.candidate) return;
-    setNegStreak(0);
     const c = game.candidate;
     sound(sfx.pop);
     setPanel("negotiation");
+    const nextThrow = rollOpponentThrow(c);
     setGame({
       ...game,
       negotiation: {
-        affection: 0, turn: 0, lastDelta: 0,
+        affection: 0, turn: 0, lastDelta: 0, history: [], streak: 0,
+        nextThrow, tellHand: rollTellHand(nextThrow),
         message: c.age < 17
           ? `${PERSONALITIES[c.personality]!.intro} (어린 연습생이라 보호자와 함께 상담 중이에요)`
           : PERSONALITIES[c.personality]!.intro,
@@ -1222,54 +1345,85 @@ export function App() {
     });
   };
 
+  // 멘트 선택 = 가위바위보 한 판. 양쪽 손 대결 연출을 먼저 보여주고 결과를 적용한다.
   const chooseNegotiation = (choice: Choice) => {
     const c = game.candidate;
     const neg = game.negotiation;
-    if (!c || !neg) return;
-    const streakBonus = choice.kind === "good" ? Math.min(10, negStreak * 5) : 0;
-    const delta = choice.kind === "good" ? 25 + streakBonus : choice.kind === "neutral" ? 5 : -15;
-    setNegStreak(choice.kind === "good" ? negStreak + 1 : 0);
+    if (!c || !neg || negDuel) return;
+    const opponent = neg.nextThrow ?? rollOpponentThrow(c);
+    const result = rpsResult(choice.hand, opponent);
+    const streak = neg.streak ?? 0;
+    const delta = result === "win" ? NEG_WIN + Math.min(8, streak * 4)
+      : result === "draw" ? NEG_DRAW : -NEG_LOSE;
     const affection = clamp(neg.affection + delta, 0, 100);
     const turn = neg.turn + 1;
-    if (choice.kind === "good") sound(sfx.good); else if (choice.kind === "bad") sound(sfx.bad); else sound(sfx.pop);
-
-    if (affection >= NEG_TARGET) {
-      const member: Member = { ...c, fatigue: 0, schedule: "dance", joinedDay: game.day, loyalty: 55, fandom: 0, affection: 40, storyStage: 0, storyLastDay: 0 };
-      sound(sfx.drumroll);
-      setPanel(null);
+    sound(sfx.pop);
+    setNegDuel({ id: Date.now() * 10 + turn, player: choice.hand, opponent, result, delta });
+    window.clearTimeout(negDuelTimer.current);
+    negDuelTimer.current = window.setTimeout(() => {
+      setNegDuel(null);
+      if (result === "win") sound(sfx.good); else if (result === "lose") sound(sfx.bad);
+      if (affection >= NEG_TARGET) {
+        const member: Member = { ...c, fatigue: 0, schedule: "dance", joinedDay: game.day, loyalty: 55, fandom: 0, affection: 40, storyStage: 0, storyLastDay: 0 };
+        sound(sfx.drumroll);
+        setPanel(null);
+        setGame({
+          ...game, candidate: null, negotiation: null,
+          members: [...game.members, member],
+          log: [`${c.name}이(가) 합류했어요! (${c.age}세 · ${c.grade} · ${potentialLabel(c.potential)})`, ...game.log].slice(0, 40),
+        });
+        // 숨겨뒀던 잠재력을 랭크 연출씬으로 공개한다 (환영 공연은 연출을 닫은 뒤 시작)
+        setReveal({ member, stage: "sealed" });
+        return;
+      }
+      if (turn >= NEG_TURNS) {
+        sound(sfx.bad);
+        setPanel(null);
+        setGame({
+          ...game, candidate: null, negotiation: null,
+          log: [`${c.name} 영입에 실패했어요. 후보가 떠났어요.`, ...game.log].slice(0, 40),
+        });
+        setResultMsg({
+          title: "영입 실패…",
+          body: `${c.name}의 마음이 열리지 않았어요 (영입 에너지 ${affection}/${NEG_TARGET}). 표정 단서와 성격 경향, 직전 패턴을 읽어 이기는 멘트를 골라보세요.`,
+          ok: false,
+        });
+        return;
+      }
+      const reaction =
+        result === "win"
+          ? pick([
+              "눈이 반짝여요! \"정말요? 그 말, 마음에 들어요.\" 몸을 기울이며 이야기에 빠져들어요.",
+              "\"와… 제 마음을 정확히 아시네요!\" 영입 에너지가 확 올랐어요.",
+              "표정이 확 밝아졌어요. 멘트가 제대로 꽂혔어요!",
+            ])
+          : result === "draw"
+            ? pick([
+                "\"음, 그렇군요.\" 반응은 나쁘지 않지만 아직 저울질 중이에요.",
+                "고개를 끄덕여요. 관심은 있지만 확신은 아직이에요.",
+              ])
+            : pick([
+                "흥미를 잃고 있어요… 시선이 멀어지고 대답이 짧아졌어요.",
+                "표정이 굳었어요. \"그건 좀… 아닌 것 같아요.\" 흥미를 잃고 있어요.",
+                "\"음… 생각해볼게요.\" 거리가 멀어졌어요. 흥미를 잃고 있어요.",
+              ]);
+      const nextThrow = rollOpponentThrow(c, { player: choice.hand, opponent, result });
       setGame({
-        ...game, candidate: null, negotiation: null,
-        members: [...game.members, member],
-        log: [`${c.name}이(가) 합류했어요! (${c.age}세 · ${c.grade} · ${potentialLabel(c.potential)})`, ...game.log].slice(0, 40),
+        ...game,
+        negotiation: {
+          affection, turn, message: reaction, lastDelta: delta,
+          history: [...(neg.history ?? []), opponent],
+          lastPlayer: choice.hand, lastOpponent: opponent, lastResult: result,
+          streak: result === "win" ? streak + 1 : 0,
+          nextThrow, tellHand: rollTellHand(nextThrow),
+        },
       });
-      // 숨겨뒀던 잠재력을 랭크 연출씬으로 공개한다 (환영 공연은 연출을 닫은 뒤 시작)
-      setReveal({ member, stage: "sealed" });
-      return;
-    }
-    if (turn >= NEG_TURNS) {
-      sound(sfx.bad);
-      setPanel(null);
-      setGame({
-        ...game, candidate: null, negotiation: null,
-        log: [`${c.name} 영입에 실패했어요. 후보가 떠났어요.`, ...game.log].slice(0, 40),
-      });
-      setResultMsg({
-        title: "영입 실패…",
-        body: `${c.name}의 마음이 열리지 않았어요 (호감 ${affection}/${NEG_TARGET}). 성격·관심사 힌트에 맞는 말을 골라보세요.`,
-        ok: false,
-      });
-      return;
-    }
-    const reaction =
-      choice.kind === "good"
-        ? pick(["눈이 반짝여요! \"정말요? 그 말, 마음에 들어요.\"", "\"와… 제 마음을 정확히 아시네요!\"", "표정이 확 밝아졌어요. 이야기에 푹 빠졌어요."])
-        : choice.kind === "neutral"
-          ? pick(["\"음, 그렇군요.\" 무난한 반응이에요.", "고개를 끄덕이지만 아직 확신은 없어 보여요."])
-          : pick(["표정이 굳었어요. \"그건 좀… 아닌 것 같아요.\"", "\"음… 생각해볼게요.\" 거리가 멀어졌어요."]);
-    setGame({ ...game, negotiation: { affection, turn, message: reaction, lastDelta: delta } });
+    }, 1700);
   };
 
   const giveUpCandidate = () => {
+    window.clearTimeout(negDuelTimer.current);
+    setNegDuel(null);
     setGame({ ...game, candidate: null, negotiation: null });
     setPanel(null);
     setResultMsg(null);
@@ -2217,7 +2371,7 @@ ${rewardText}`, ok: result.score >= 50 });
           <div className="mt-3 flex-1 overflow-y-auto rounded-[28px] bg-white p-4 shadow">
             <h2 className="font-display text-[17px]">이렇게 키워요</h2>
             <ul className="mt-2 list-disc space-y-1.5 pl-5 text-[13.5px] leading-relaxed text-[#5c4a58]">
-              <li><b>캐스팅</b>: 길거리 일반인을 심리전으로 설득해 연습생으로 영입해요. 잠재력은 합류 후 공개돼요.</li>
+              <li><b>캐스팅</b>: 길거리 일반인을 가위바위보 심리전으로 설득해 연습생으로 영입해요. 멘트 3개는 전부 그럴싸하고, 앞의 가위/바위/보 승패가 영입 에너지를 결정해요. 표정 단서·성격 경향·직전 패턴을 읽어 이기는 멘트를 고르세요. 잠재력은 합류 후 공개돼요.</li>
               <li><b>연습생 육성</b>: 연습으로 능력치가 확 올라요. 대신 수익·팬덤은 없어요. 데뷔 전에 충분히 키워두세요.</li>
               <li><b>데뷔</b>: 멤버 2명 이상, 평균 능력치 {DEBUT_AVG_STAT} 이상이면 데뷔. 이후 개인 팬덤지수(=개인 레벨)가 쌓이고 합산이 팀 팬덤지수가 돼요. 능력치 상승은 미미해져요.</li>
               <li><b>수익</b>: 앨범·공연·방송·CF 섭외. 개인 팬덤이 높을수록 섭외가 자주, 비싸게 들어와요.</li>
@@ -2613,7 +2767,7 @@ ${rewardText}`, ok: result.score >= 50 });
                     <CandidatePanel candidate={game.candidate} onStart={startNegotiation} onGiveUp={giveUpCandidate} />
                   )}
                   {panel === "negotiation" && game.candidate && game.negotiation && (
-                    <NegotiationPanel candidate={game.candidate} negotiation={game.negotiation}
+                    <NegotiationPanel candidate={game.candidate} negotiation={game.negotiation} duel={negDuel}
                       onChoose={chooseNegotiation} onGiveUp={giveUpCandidate} />
                   )}
                   {panel === "story" && (
@@ -3561,8 +3715,10 @@ function CandidatePanel({ candidate, onStart, onGiveUp }: {
           </p>
         </div>
       </div>
-      <div className="mt-3 rounded-2xl bg-[#fff6ec] px-3 py-2 text-[13px] text-[#7a5c3e]">
-        <b>심리전 힌트:</b> {PERSONALITIES[candidate.personality]!.hint} 관심사({candidate.interest}) 이야기도 효과적이에요.
+      <div className="mt-3 rounded-2xl bg-[#fff6ec] px-3 py-2 text-[13px] leading-relaxed text-[#7a5c3e]">
+        <b>가위바위보 심리전:</b> 멘트 3개는 전부 그럴싸해요. 앞의 ✌️✊✋ 승패가 영입 에너지를 결정하니,
+        표정 단서와 성격 경향을 읽어 이기는 멘트를 고르세요.
+        <br />{candidate.personality}은(는) {PERSONALITY_HAND[candidate.personality]?.text ?? "수를 읽기 어려워요"}.
       </div>
       <div className="mt-3 flex gap-2">
         <button type="button" onClick={onStart}
@@ -3575,23 +3731,77 @@ function CandidatePanel({ candidate, onStart, onGiveUp }: {
         </button>
       </div>
       <p className="mt-2 text-center text-[12px] text-[#8a7a88]">
-        {NEG_TURNS}턴 안에 호감 {NEG_TARGET} 이상이면 합류해요. 맞는 말 +25 · 무난 +5 · 어긋남 -15
+        {NEG_TURNS}턴 안에 영입 에너지 {NEG_TARGET} 이상이면 합류해요. 승리 +{NEG_WIN} · 비김 +{NEG_DRAW} · 패배 -{NEG_LOSE} (연승 보너스 최대 +8)
       </p>
     </article>
   );
 }
 
-function NegotiationPanel({ candidate, negotiation, onChoose, onGiveUp }: {
+function NegotiationPanel({ candidate, negotiation, duel, onChoose, onGiveUp }: {
   candidate: Candidate;
-  negotiation: NonNullable<GameState["negotiation"]>;
+  negotiation: Negotiation;
+  duel: NegDuel | null;
   onChoose: (choice: Choice) => void;
   onGiveUp: () => void;
 }) {
+  // 대결 연출: 양쪽 주먹을 흔들다가(가위… 바위… 보!) 실제 손을 공개한다
+  const [revealed, setRevealed] = useState(false);
+  const duelId = duel?.id;
+  useEffect(() => {
+    if (duelId === undefined) { setRevealed(false); return; }
+    setRevealed(false);
+    const t = window.setTimeout(() => setRevealed(true), 650);
+    return () => window.clearTimeout(t);
+  }, [duelId]);
+
+  const tendency = PERSONALITY_HAND[candidate.personality];
+  const history = negotiation.history ?? [];
+  const bubble = duel
+    ? revealed
+      ? duel.result === "win"
+        ? "멘트가 제대로 꽂혔어요! 눈이 반짝여요."
+        : duel.result === "draw"
+          ? "\"음, 그렇군요.\" 아직 저울질 중이에요."
+          : "흥미를 잃고 있어요… 시선이 멀어져요."
+      : "가위… 바위… 보!"
+    : negotiation.message;
+  const duelBanner = duel && revealed
+    ? duel.result === "win"
+      ? { text: `승리! 영입 에너지 +${duel.delta}`, cls: "bg-[#2bb3a3] text-white" }
+      : duel.result === "draw"
+        ? { text: `비김 · 영입 에너지 +${duel.delta}`, cls: "bg-[#f59e0b] text-white" }
+        : { text: `패배… 흥미를 잃고 있다 · 영입 에너지 ${duel.delta}`, cls: "bg-[#e5484d] text-white" }
+    : null;
+  const handSide = (side: "player" | "opponent") => {
+    const hand = duel ? (side === "player" ? duel.player : duel.opponent) : null;
+    const won = duel && revealed && ((side === "player") === (duel.result === "win")) && duel.result !== "draw";
+    const lost = duel && revealed && ((side === "player") === (duel.result === "lose")) && duel.result !== "draw";
+    return (
+      <div className="flex flex-1 flex-col items-center gap-1">
+        <span className="text-[12px] font-bold text-[#8a7a88]">{side === "player" ? "대표님" : candidate.name}</span>
+        <span
+          aria-hidden
+          className={`flex h-[76px] w-[76px] items-center justify-center rounded-full text-[44px] leading-none ${
+            duel && !revealed ? "rps-shake bg-[#fff6ec]" : ""
+          } ${duel && revealed ? "rps-reveal" : ""} ${
+            won ? "bg-[#e6f8f3] ring-4 ring-[#2bb3a3]" : lost ? "bg-[#f6e8dd] opacity-45 grayscale" : duel && revealed ? "bg-[#fff6ec] ring-2 ring-[#f0ddcf]" : ""
+          }`}
+        >
+          {duel ? (revealed && hand ? handOf(hand).emoji : "✊") : "❔"}
+        </span>
+        <span className="h-4 text-[12px] font-bold text-[#5c4a58]">
+          {duel && revealed && hand ? handOf(hand).label : ""}
+        </span>
+      </div>
+    );
+  };
+
   return (
     <article aria-label="영입 심리전">
       <div className="flex items-start gap-3 rounded-[24px] bg-white p-4 shadow-[0_8px_24px_rgba(214,164,140,0.4)]">
         <div className="rounded-[24px] p-1" style={{ background: `${candidate.look.outfit}22` }}>
-          <PersonAvatar look={candidate.look} size={92} mood={negotiation.lastDelta < 0 ? "sad" : "talk"} />
+          <PersonAvatar look={candidate.look} size={92}
+            mood={duel && revealed && duel.result === "lose" ? "sad" : negotiation.lastDelta < 0 && !duel ? "sad" : "talk"} />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -3599,7 +3809,7 @@ function NegotiationPanel({ candidate, negotiation, onChoose, onGiveUp }: {
             <span className="text-[12px] font-bold text-[#8a7a88]">{candidate.age}세 · {genderLabel(candidate.look)} 후보 · {candidate.personality} · {candidate.interest}</span>
           </div>
           <div className="relative mt-2 rounded-2xl rounded-tl-md bg-[#fff6ec] px-3 py-2.5 text-[14px] leading-relaxed text-[#5c4a58]" role="status">
-            {negotiation.message}
+            {bubble}
           </div>
         </div>
       </div>
@@ -3607,16 +3817,19 @@ function NegotiationPanel({ candidate, negotiation, onChoose, onGiveUp }: {
       <div className="mt-3 rounded-[24px] bg-white p-4 shadow-[0_8px_24px_rgba(214,164,140,0.4)]">
         <div className="flex items-center justify-between text-[12px] font-bold">
           <span className="flex items-center gap-1 text-[#e5484d]">
-            <Heart size={14} fill="#ff5a76" className="text-[#ff5a76]" aria-hidden /> 호감 {negotiation.affection}
-            {negotiation.lastDelta !== 0 && (
+            <Heart size={14} fill="#ff5a76" className="text-[#ff5a76]" aria-hidden /> 영입 에너지 {negotiation.affection}
+            {negotiation.lastDelta !== 0 && !duel && (
               <span className={negotiation.lastDelta > 0 ? "text-[#2bb3a3]" : "text-[#e5484d]"}>
                 ({negotiation.lastDelta > 0 ? "+" : ""}{negotiation.lastDelta})
               </span>
             )}
           </span>
-          <span className="text-[#8a7a88]">목표 {NEG_TARGET} · 남은 대화 {NEG_TURNS - negotiation.turn}턴 · 연속 정답 보너스 최대 +10</span>
+          <span className="text-[#8a7a88]">
+            목표 {NEG_TARGET} · 남은 대화 {NEG_TURNS - negotiation.turn}턴
+            {(negotiation.streak ?? 0) > 0 ? ` · ${negotiation.streak}연승 중!` : ""}
+          </span>
         </div>
-        <div className="relative mt-1 h-4 overflow-hidden rounded-full bg-[#f6e8dd]" role="progressbar" aria-label="호감 게이지"
+        <div className="relative mt-1 h-4 overflow-hidden rounded-full bg-[#f6e8dd]" role="progressbar" aria-label="영입 에너지 게이지"
           aria-valuenow={negotiation.affection} aria-valuemin={0} aria-valuemax={100}>
           <div className={`h-full rounded-full bg-gradient-to-r from-[#ff9eb5] to-[#ff5a76] transition-all duration-500 ${negotiation.affection >= 50 ? "gauge-pulse" : ""}`}
             style={{ width: `${negotiation.affection}%` }} />
@@ -3627,20 +3840,65 @@ function NegotiationPanel({ candidate, negotiation, onChoose, onGiveUp }: {
             <span key={i} className={`h-1.5 flex-1 rounded-full ${i < negotiation.turn ? "bg-[#ff5a76]" : "bg-[#f0ddcf]"}`} />
           ))}
         </div>
-        <p className="mt-3 rounded-2xl bg-[#f3efff] px-3 py-2 text-[12.5px] text-[#5b4a8a]">
-          <b>힌트:</b> {PERSONALITIES[candidate.personality]!.hint}
-          {negotiation.turn % 2 === 1 ? ` 이번엔 관심사(${candidate.interest}) 이야기가 통할 차례예요.` : ""}
-        </p>
+
+        {/* 가위바위보 대결 무대 — 승패의 가시적 근거 표시 */}
+        <div className="mt-3 rounded-3xl bg-[#fffaf3] px-3 py-3 ring-1 ring-[#f0ddcf]" aria-live="polite">
+          <div className="flex items-start justify-center gap-2">
+            {handSide("player")}
+            <span className="pt-9 font-display text-[18px] text-[#c9a68f]" aria-hidden>VS</span>
+            {handSide("opponent")}
+          </div>
+          {duelBanner ? (
+            <p className={`rps-banner mx-auto mt-1 w-fit rounded-full px-4 py-1.5 text-center font-display text-[15px] ${duelBanner.cls}`}>
+              {duelBanner.text}
+            </p>
+          ) : (
+            <p className="mt-1 text-center text-[12px] font-bold text-[#8a7a88]">
+              ✌️ 가위는 ✋ 보를, ✋ 보는 ✊ 바위를, ✊ 바위는 ✌️ 가위를 이겨요
+            </p>
+          )}
+        </div>
+
+        {!duel && (
+          <div className="mt-2.5 rounded-2xl bg-[#f3efff] px-3 py-2.5 text-[12.5px] leading-relaxed text-[#5b4a8a]">
+            <p><b>표정 단서:</b> {tellTextOf(negotiation, candidate)}</p>
+            <p className="mt-0.5">
+              <b>성격 경향:</b> {candidate.personality}은(는) {tendency?.text ?? "수를 읽기 어려워요"}.
+              {tendency ? ` (${tendency.hand === "scissors" ? "✌️" : tendency.hand === "rock" ? "✊" : "✋"}를 이기는 멘트가 유리)` : ""}
+            </p>
+            <p className="mt-0.5"><b>패턴:</b> {patternHintOf(negotiation)}</p>
+            {history.length > 0 && (
+              <p className="mt-0.5">
+                <b>{candidate.name}의 지난 수:</b>{" "}
+                {history.map((h, i) => (
+                  <span key={i} className="mr-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-white text-[14px] ring-1 ring-[#e2d9ff]"
+                    aria-label={handOf(h).label}>{handOf(h).emoji}</span>
+                ))}
+              </p>
+            )}
+            <p className="mt-1 text-[11.5px] text-[#8a7ab8]">단서는 가끔 빗나가요. 전부 그럴싸한 멘트 중, 이기는 수를 골라보세요.</p>
+          </div>
+        )}
+
         <div className="mt-2.5 flex flex-col gap-2">
-          {negotiationChoices(candidate, negotiation.turn).map((choice, i) => (
-            <button key={`${negotiation.turn}-${i}`} type="button"
+          {negotiationChoices(candidate, negotiation.turn).map((choice) => (
+            <button key={`${negotiation.turn}-${choice.hand}`} type="button"
+              disabled={duel !== null}
+              aria-label={`${handOf(choice.hand).label} 멘트: ${choice.text}`}
               onClick={() => onChoose(choice)}
-              className="rounded-2xl border-2 border-[#f0ddcf] bg-[#fffaf3] px-3.5 py-3 text-left text-[14px] font-bold text-[#5c4a58] transition active:scale-[0.98] active:border-[#ff5a76]">
-              {choice.text}
+              className="flex items-center gap-3 rounded-2xl border-2 border-[#f0ddcf] bg-[#fffaf3] px-3.5 py-3 text-left text-[14px] font-bold text-[#5c4a58] transition active:scale-[0.98] active:border-[#ff5a76] disabled:opacity-50">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white text-[24px] leading-none ring-2 ring-[#f0ddcf]" aria-hidden>
+                {handOf(choice.hand).emoji}
+              </span>
+              <span className="min-w-0">
+                <span className="mb-0.5 block text-[11px] font-bold tracking-wide text-[#c98a5e]">{handOf(choice.hand).label} 멘트</span>
+                {choice.text}
+              </span>
             </button>
           ))}
         </div>
-        <button type="button" onClick={onGiveUp} className="mt-2 w-full py-1 text-[12.5px] font-bold text-[#8a7a88] active:scale-95">
+        <button type="button" onClick={onGiveUp} disabled={duel !== null}
+          className="mt-2 w-full py-1 text-[12.5px] font-bold text-[#8a7a88] active:scale-95 disabled:opacity-50">
           대화 중단하고 떠나기
         </button>
       </div>
