@@ -28,10 +28,20 @@ interface Candidate {
   id: string; name: string; age: number; personality: string; interest: string;
   grade: Grade; vocal: number; dance: number; charm: number; potential: number; look: Look;
 }
-interface Member extends Candidate { fatigue: number; schedule: Schedule; joinedDay: number; loyalty: number }
+interface Member extends Candidate {
+  fatigue: number; schedule: Schedule; joinedDay: number; loyalty: number;
+  fandom: number; // 개인 팬덤지수 = 개인 레벨. 데뷔 전(연습생)에는 항상 0
+}
+// CF/섭외 오퍼: 개인 팬덤지수가 높을수록 자주, 비싸게 들어온다
+interface Offer {
+  id: string; memberId: string; memberName: string;
+  kind: string; brand: string;
+  reward: number; fameGain: number; fandomGain: number; fatigue: number;
+  createdDay: number; expiresDay: number;
+}
 interface Album { title: string; concept: string; score: number; statScore: number; songScore: number; day: number; review: string }
 interface GameState {
-  version: 5; money: number; day: number; fame: number; debuted: boolean; groupName: string;
+  version: 6; money: number; day: number; fame: number; debuted: boolean; groupName: string;
   members: Member[]; candidate: Candidate | null;
   negotiation: { affection: number; turn: number; message: string; lastDelta: number } | null;
   albums: Album[]; history: { day: number; fame: number; income: number }[];
@@ -57,11 +67,30 @@ interface GameState {
   stageOwned: string[]; stageEquipped: Record<string, string>;
   photocards: Record<string, number>; goods: Record<string, number>;
   festivalClaimed: string[];
+  // 본격 개편 (v6)
+  building: number; // 0 반지하 → 1 작은 사무실 → 2 중형 빌딩 → 3 대형 사옥
+  offers: Offer[]; // 대기 중인 CF/섭외 오퍼
+  lastManualPromoDay: number; // 대표 직접 홍보를 한 마지막 날짜 (하루 1회)
 }
 
 // ---------- constants (기획 수치) ----------
 const START_MONEY = 500; // 만원
-const RENT_BILL = 120; // 월 임대료+공과금
+// 건물 단계: 반지하에서 시작해 돈 벌어 이사한다. 임대료·연습 환경·섭외 조건이 단계별로 달라진다.
+const BUILDINGS = [
+  { name: "반지하 연습실", rent: 40, moveCost: 0, practiceMult: 1, offerMult: 1,
+    desc: "곰팡이 냄새 나는 반지하. 임대료는 싸지만 연습 환경이 열악해요." },
+  { name: "작은 사무실", rent: 90, moveCost: 300, practiceMult: 1.12, offerMult: 1.1,
+    desc: "햇빛 드는 작은 사무실. 연습 효율과 회사 이미지가 올라요." },
+  { name: "중형 빌딩", rent: 190, moveCost: 1200, practiceMult: 1.28, offerMult: 1.3,
+    desc: "번듯한 빌딩 한 층. 방송·CF 섭외가 눈에 띄게 늘어요." },
+  { name: "대형 사옥", rent: 380, moveCost: 3500, practiceMult: 1.5, offerMult: 1.6,
+    desc: "대형 기획사 사옥. 연습 환경 최고, 섭외 단가가 확 뛰어요." },
+] as const;
+const buildingOf = (g: GameState) => BUILDINGS[clamp(g.building, 0, BUILDINGS.length - 1)]!;
+// 연습 밸런스: 연습생 때는 확 오르고, 데뷔 후에는 미미하게 오른다.
+// 그래서 데뷔 전에 충분히 키워두는 게 공략이다.
+const TRAINEE_PRACTICE_MULT = 1.6;
+const DEBUTED_PRACTICE_MULT = 0.22;
 const LIVING_PER_MEMBER = 30;
 const MAX_MEMBERS = 5;
 const NEG_TURNS = 5;
@@ -190,13 +219,24 @@ const dateLabel = (day: number) => {
   return `${y}년 ${m}월 ${d}일`;
 };
 const daysToBill = (day: number) => 30 - ((day - 1) % 30);
+// ---------- 낮/밤 사이클 ↔ 날짜 연동 ----------
+// timePhase 0=자정, WAKE_PHASE=기상(아침), NIGHT_START=밤 시작(멤버 숙소 귀가·취침).
+// 밤에서 아침으로 넘어가는 순간(자연 흐름이든 지도 시간 설정이든) 하루가 진행된다.
+// 하루 넘기기/7일 버튼은 같은 advanceDays 공통 경로를 쓰되, 아침으로 시간을 맞출 때
+// 밤→아침 전환으로 다시 세지 않아 이중 진행이 없다.
+const WAKE_PHASE = 0.27;
+const NIGHT_START = 0.84;
+const isNightPhase = (phase: number) => phase >= NIGHT_START || phase < WAKE_PHASE;
+const SLEEP_RECOVERY = 12; // 밤에 숙소에서 자고 나면 회복되는 피로 (하루 진행 공통 경로)
 const avgStat = (members: Member[]) =>
   members.length === 0 ? 0 : members.reduce((s, m) => s + (m.vocal + m.dance + m.charm) / 3, 0) / members.length;
 const latestAlbum = (g: GameState) => g.albums[g.albums.length - 1] ?? null;
+// 팀 팬덤지수 = 개인 팬덤지수의 합산 = 팀 레벨의 근거
+const teamFandom = (g: GameState) => g.members.reduce((sum, m) => sum + m.fandom, 0);
 const dailyIncome = (g: GameState) => {
-  if (!g.debuted) return 0;
+  if (!g.debuted) return 0; // 연습생 때는 수익이 없다
   const alb = latestAlbum(g);
-  const fandomBonus = Math.round(g.fandom / 45) * (g.strategy === "fandom" ? 2 : 1);
+  const fandomBonus = Math.round(teamFandom(g) / 30) * (g.strategy === "fandom" ? 2 : 1);
   if (!alb) return 2 + fandomBonus;
   return Math.round((g.fame * alb.score) / 220) + fandomBonus;
 };
@@ -204,7 +244,7 @@ const monthlyBill = (g: GameState) => {
   const staffSalary = g.staff.trainer * 18 + g.staff.manager * 15 + g.staff.promo * 16;
   const facilityUpkeep = (g.facilities.practice + g.facilities.studio + g.facilities.dorm) * 8;
   const discount = g.staff.manager * 12;
-  const rent = Math.max(60, RENT_BILL + facilityUpkeep + staffSalary - discount);
+  const rent = Math.max(30, buildingOf(g).rent + facilityUpkeep + staffSalary - discount);
   const living = LIVING_PER_MEMBER * g.members.length;
   return { rent, living, total: rent + living, staffSalary, facilityUpkeep, discount };
 };
@@ -231,6 +271,43 @@ const synergyList = (members: Member[]) => {
 };
 const fandomLevel = (f: number) =>
   f >= 500 ? "전설의 팬덤" : f >= 300 ? "대형 팬덤" : f >= 150 ? "탄탄한 팬덤" : f >= 60 ? "성장하는 팬덤" : f >= 15 ? "작은 팬클럽" : "팬덤 형성 중";
+// 개인 팬덤지수 → 개인 레벨/칭호, 팀 팬덤지수(합산) → 팀 레벨
+const fandomLv = (f: number) => (f <= 0 ? 0 : 1 + Math.floor(Math.sqrt(f / 8)));
+const memberTitle = (f: number) =>
+  f >= 300 ? "슈퍼스타" : f >= 150 ? "스타" : f >= 70 ? "인기 아이돌" : f >= 30 ? "떠오르는 신인" : f > 0 ? "신인 아이돌" : "연습생";
+// 팬덤 획득 공통 경로: 데뷔 전에는 쌓이지 않는다. 팀 단위 획득은 매력·인기 가중으로 개인에게 분배되고,
+// game.fandom 캐시는 항상 개인 합산과 동기화된다.
+function withFandomGain(g: GameState, amount: number, memberId?: string): Pick<GameState, "members" | "fandom"> {
+  if (!g.debuted || amount === 0 || g.members.length === 0) {
+    return { members: g.members, fandom: teamFandom(g) };
+  }
+  let members: Member[];
+  if (memberId) {
+    members = g.members.map((m) => m.id === memberId
+      ? { ...m, fandom: clamp(m.fandom + amount, 0, 100000) } : m);
+  } else if (amount > 0) {
+    const weights = g.members.map((m) => 10 + m.charm * 0.4 + m.fandom * 0.6);
+    const totalW = weights.reduce((a, b) => a + b, 0);
+    members = g.members.map((m, i) => ({
+      ...m, fandom: clamp(m.fandom + amount * ((weights[i] ?? 0) / totalW), 0, 100000),
+    }));
+  } else {
+    const total = Math.max(1, teamFandom(g));
+    members = g.members.map((m) => ({
+      ...m, fandom: clamp(m.fandom + amount * (m.fandom / total), 0, 100000),
+    }));
+  }
+  return { members, fandom: members.reduce((sum, m) => sum + m.fandom, 0) };
+}
+// CF/섭외 오퍼 종류
+const OFFER_KINDS = [
+  { kind: "CF 촬영", brands: ["청량 음료", "화장품", "운동화", "치킨 프랜차이즈", "스마트폰"], base: 90, fatigue: 14 },
+  { kind: "예능 출연", brands: ["주말 버라이어티", "토크쇼", "먹방 예능", "음악 퀴즈쇼"], base: 55, fatigue: 10 },
+  { kind: "화보 촬영", brands: ["패션 매거진", "뷰티 화보", "시즌 룩북"], base: 45, fatigue: 8 },
+  { kind: "라디오 게스트", brands: ["심야 라디오", "아침 라디오", "음악 방송 라디오"], base: 30, fatigue: 6 },
+  { kind: "브랜드 행사", brands: ["팝업스토어 오픈", "백화점 행사", "게임 쇼케이스"], base: 70, fatigue: 12 },
+  { kind: "OST 참여", brands: ["드라마 OST", "웹툰 OST", "영화 OST"], base: 65, fatigue: 10 },
+] as const;
 const outfitOf = (g: GameState) => OUTFITS.find((o) => o.id === g.equippedOutfit) ?? OUTFITS[0]!;
 // 성장 잠재력은 영입 전에는 숨긴다 — 미리 알면 골라 뽑기가 돼 가챠의 묘미가 사라진다.
 // 등급(일반/우수/희귀)도 잠재력과 강하게 묶여 있어 함께 숨기고, 합류 직후 공개 연출씬에서 한꺼번에 공개한다.
@@ -311,13 +388,13 @@ function defaultState(): GameState {
     id: uid(), name: "서연", age: 17, personality: "열정형", interest: "노래방", grade: "우수",
     vocal: 34, dance: 30, charm: 36, potential: 1.2,
     look: { hair: "#6b4226", outfit: "#ff5a76", style: 0, skin: "#ffe3d3", gender: "female" },
-    fatigue: 10, schedule: "dance", joinedDay: 1, loyalty: 60,
+    fatigue: 10, schedule: "dance", joinedDay: 1, loyalty: 60, fandom: 0,
   };
   return {
-    version: 5, money: START_MONEY, day: 1, fame: 0, debuted: false, groupName: "새벽별",
+    version: 6, money: START_MONEY, day: 1, fame: 0, debuted: false, groupName: "새벽별",
     members: [first], candidate: null, negotiation: null,
     albums: [], history: [{ day: 1, fame: 0, income: 0 }], bills: [],
-    log: ["작은 사무실에서 기획사를 시작했어요. 대표님이 직접 거리를 돌며 멤버를 영입하세요!"],
+    log: ["반지하 연습실에서 기획사를 시작했어요. 일반인을 캐스팅해 연습생으로 키우고, 데뷔시켜 팬덤을 쌓아 더 큰 건물로 이사하세요!"],
     lastAlbumDay: 0, gameOver: false, muted: false, totalEarned: 0, scoutCount: 0,
     chapter: 0, storyDone: [], flags: [], fandom: 0, rivalFame: 25,
     staff: { trainer: 0, manager: 0, promo: 0 },
@@ -335,20 +412,32 @@ function defaultState(): GameState {
     stageOwned: ["light_pink", "bg_curtain", "fx_none"],
     stageEquipped: { light: "light_pink", bg: "bg_curtain", fx: "fx_none" },
     photocards: {}, goods: {}, festivalClaimed: [],
+    building: 0, offers: [], lastManualPromoDay: 0,
   };
 }
 
-// v2~v4 세이브 → v5 마이그레이션 (기존 진행 유지, 남자 멤버 확장: 성별 없는 기존 멤버/후보는 여자 기본값)
+// 구 세이브 → v6 마이그레이션 (기존 진행 유지)
+// - 성별 없는 기존 멤버/후보는 여자 기본값
+// - 기존 팀 팬덤은 데뷔한 경우에만 개인 팬덤으로 나눠 이관 (연습생은 팬덤 0)
+// - 기존 세이브의 거점은 작은 사무실(1단계)로 이관, 새 게임만 반지하(0단계)에서 시작
 function migrateState(raw: unknown): GameState {
   const base = defaultState();
   if (!raw || typeof raw !== "object") return base;
   const r = raw as Partial<GameState> & { version?: number };
+  const rawMembers = r.members ?? base.members;
+  const legacyFandom = r.debuted ? (r.fandom ?? 0) : 0;
+  const members = rawMembers.map((m) => ({
+    ...m, loyalty: m.loyalty ?? 55,
+    fandom: r.debuted ? (m.fandom ?? legacyFandom / Math.max(1, rawMembers.length)) : 0,
+    look: { ...m.look, gender: m.look.gender ?? "female" as Gender },
+  }));
   return {
-    ...base, ...r, version: 5,
-    members: (r.members ?? base.members).map((m) => ({
-      ...m, loyalty: m.loyalty ?? 55,
-      look: { ...m.look, gender: m.look.gender ?? "female" as Gender },
-    })),
+    ...base, ...r, version: 6,
+    members,
+    fandom: members.reduce((sum, m) => sum + m.fandom, 0),
+    building: r.building ?? 1,
+    offers: r.offers ?? [],
+    lastManualPromoDay: r.lastManualPromoDay ?? 0,
     candidate: r.candidate
       ? { ...r.candidate, look: { ...r.candidate.look, gender: r.candidate.look.gender ?? "female" as Gender } }
       : null,
@@ -535,6 +624,7 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
     ...input,
     members: input.members.map((m) => ({ ...m })),
     albums: [...input.albums], history: [...input.history], bills: [...input.bills], log: [...input.log],
+    offers: [...input.offers],
   };
   let bill: AdvanceResult["bill"] = null;
   let earned = 0;
@@ -545,13 +635,16 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
     const promoMembers: Member[] = [];
     for (const m of g.members) {
       if (m.fatigue >= 100) {
-        m.fatigue = clamp(m.fatigue - 50, 0, 100);
+        // 강제 휴식 + 밤 숙소 취침 회복
+        m.fatigue = clamp(m.fatigue - 50 - SLEEP_RECOVERY, 0, 100);
         events.push(`${m.name}은(는) 피로가 쌓여 강제 휴식했어요.`);
         continue;
       }
       const eff = (m.fatigue >= 80 ? 0.5 : 1) * (1 + g.staff.trainer * 0.12 + synergyBonus);
       const fatigueGain = Math.max(10, 30 - g.staff.manager * 4 - g.facilities.dorm * 3);
-      const gain = (facility = 0) => Math.round(rand(2, 4) * m.potential * eff * (1 + facility * 0.1) * 10) / 10;
+      // 연습생 때는 능력치가 확 오르고, 데뷔 후에는 미미하게 오른다 (건물 환경 보너스 포함)
+      const practiceMult = (g.debuted ? DEBUTED_PRACTICE_MULT : TRAINEE_PRACTICE_MULT) * buildingOf(g).practiceMult;
+      const gain = (facility = 0) => Math.round(rand(2, 4) * m.potential * eff * practiceMult * (1 + facility * 0.1) * 10) / 10;
       switch (m.schedule) {
         case "vocal": m.vocal = clamp(m.vocal + gain(g.facilities.studio), 0, 150); m.fatigue = clamp(m.fatigue + fatigueGain, 0, 100); break;
         case "dance": m.dance = clamp(m.dance + gain(g.facilities.practice), 0, 150); m.fatigue = clamp(m.fatigue + fatigueGain, 0, 100); break;
@@ -562,6 +655,8 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
           break;
         case "promo": m.fatigue = clamp(m.fatigue + Math.max(8, fatigueGain - 10), 0, 100); promoMembers.push(m); break;
       }
+      // 밤에는 숙소에서 자고 일어나 피로가 조금 회복된다 (스케줄과 별개, 숙소 시설 보너스)
+      m.fatigue = clamp(m.fatigue - SLEEP_RECOVERY - g.facilities.dorm * 3, 0, 100);
     }
 
     // 인지도 & idle 수익
@@ -580,10 +675,28 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
     } else {
       g.fame = clamp(g.fame + promoMembers.length * 0.25 * promoMult, 0, 3000);
     }
-    // 팬덤 성장/감소 + 라이벌 성장
-    const fandomGain = promoMembers.length * (g.strategy === "fandom" ? 1.1 : 0.55) * (1 + g.staff.promo * 0.25)
-      + (g.debuted && alb && alb.score >= 65 ? 0.8 : 0);
-    g.fandom = clamp(g.fandom + fandomGain - (promoMembers.length === 0 && g.debuted ? 0.35 : 0), 0, 3000);
+    // 개인 팬덤지수 성장 (데뷔 후에만): 홍보 스케줄 멤버 본인 팬덤이 오르고, 마케팅 실장이 자동 홍보를 더한다
+    if (g.debuted) {
+      const promoGain = (g.strategy === "fandom" ? 1.6 : 1.0) * (1 + g.staff.promo * 0.3);
+      for (const m of promoMembers) m.fandom = clamp(m.fandom + promoGain, 0, 100000);
+      if (g.staff.promo > 0) {
+        const auto = withFandomGain(g, g.staff.promo * 0.9);
+        g.members = auto.members;
+      }
+      if (alb && alb.score >= 65) {
+        const albumFan = withFandomGain(g, 0.8);
+        g.members = albumFan.members;
+      }
+      if (promoMembers.length === 0 && g.staff.promo === 0) {
+        const decayed = withFandomGain(g, -0.35);
+        g.members = decayed.members;
+      }
+      // 매니저가 공연·방송 일정을 자동 관리해 출연료 보너스가 매일 들어온다
+      if (g.staff.manager > 0) {
+        income += Math.round(g.staff.manager * (2 + teamFandom(g) * 0.03));
+      }
+    }
+    g.fandom = teamFandom(g);
     g.rivalFame = clamp(g.rivalFame + rand(0.15, 0.75) + (g.day > 120 ? 0.35 : 0), 0, 3000);
     if (g.debuted && g.fame > g.rivalFame && !g.trophies.includes("라이벌 추월")) {
       g.trophies = [...g.trophies, "라이벌 추월"];
@@ -597,6 +710,27 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
     g.history = [...g.history.slice(-119), { day: g.day, fame: Math.round(g.fame * 10) / 10, income }];
 
     g.day += 1;
+
+    // CF/섭외 오퍼: 개인 팬덤이 높을수록 자주 들어오고, 마케팅 실장·건물이 확률을, 매니저가 단가를 올린다
+    g.offers = g.offers.filter((o) => o.expiresDay >= g.day);
+    if (g.debuted && !g.gameOver) {
+      for (const m of g.members) {
+        if (m.fandom < 12 || g.offers.length >= 6) continue;
+        if (g.offers.some((o) => o.memberId === m.id)) continue;
+        const chance = Math.min(0.55, (0.14 + m.fandom / 500) * (1 + g.staff.promo * 0.35) * buildingOf(g).offerMult);
+        if (Math.random() < chance) {
+          const def = pick(OFFER_KINDS);
+          const reward = Math.round(def.base * (0.7 + m.fandom / 90) * (1 + g.staff.manager * 0.2) * buildingOf(g).offerMult * rand(0.85, 1.3));
+          g.offers = [...g.offers, {
+            id: uid(), memberId: m.id, memberName: m.name,
+            kind: def.kind, brand: pick(def.brands),
+            reward, fameGain: Math.round(2 + m.fandom / 25), fandomGain: Math.round(3 + m.fandom / 18),
+            fatigue: def.fatigue, createdDay: g.day, expiresDay: g.day + 5,
+          }];
+          events.push(`${m.name}에게 ${def.kind} 섭외가 들어왔어요! (보수 ${reward}만원, 섭외 오퍼 메뉴에서 확인)`);
+        }
+      }
+    }
 
     // 월 납부 (30일마다)
     if ((g.day - 1) % 30 === 0 && g.day > 1) {
@@ -734,7 +868,7 @@ function FameChart({ history }: { history: GameState["history"] }) {
 }
 
 // ---------- app: 3D 맵 탐험 + 패널 UI ----------
-type Panel = "desk" | "schedule" | "stage" | "candidate" | "negotiation" | "story" | "minigame" | "map" | "collection" | "company" | "quest" | "goals" | "decorate" | "fun" | null;
+type Panel = "desk" | "schedule" | "stage" | "candidate" | "negotiation" | "story" | "minigame" | "map" | "collection" | "company" | "quest" | "goals" | "decorate" | "fun" | "offers" | null;
 type MiniKind = "rhythm" | "vocal" | "fan" | "memory";
 type Weather = "sunny" | "cloudy" | "rain" | "snow";
 
@@ -751,6 +885,8 @@ export function App() {
   const [game, setGame] = useState<GameState | null>(null);
   const [hasSave, setHasSave] = useState(false);
   const [started, setStarted] = useState(false);
+  const [screen, setScreen] = useState<"title" | "intro" | "settings" | null>("title");
+  const [introStep, setIntroStep] = useState(0);
   const [confirmNewStart, setConfirmNewStart] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmScout, setConfirmScout] = useState<string | null>(null);
@@ -785,6 +921,12 @@ export function App() {
   const lastSaveRef = useRef(0);
   const joystickRef = useRef({ x: 0, y: 0 });
   const joyPointer = useRef<number | null>(null);
+  // 시간 사이클: phaseRef가 시간의 단일 기준, 밤→아침 전환 감지에 쓴다
+  const phaseRef = useRef(0.36);
+  const startedRef = useRef(false);
+  const pausedRef = useRef(false);
+  const pendingDawnRef = useRef(false); // 패널/모달이 열려 있을 때 맞은 아침은 닫힌 뒤 하루 진행
+  const advanceRef = useRef<(days: number, dawn: boolean) => void>(() => {});
 
   const save = useMutation({ mutationFn: (state: GameState) => api.saveState({ state }), onError: () => {} });
   const saveRef = useRef(save.mutate);
@@ -803,16 +945,39 @@ export function App() {
     setGame(initial);
     setGroupDraft(initial.groupName);
     setMiniMemberId(initial.members[0]?.id ?? "");
-    // 기존 세이브가 있으면 이어하기/새 기획사를 고르게 하고, 없으면 바로 시작
+    // 타이틀 메뉴에서 이어하기/새 게임을 고른다
     setHasSave(saved !== null);
-    if (saved === null) setStarted(true);
   }, [loaded.isPending, loaded.data, game]);
 
-  // 낮/밤 사이클 (실시간으로 천천히 흐름)
+  // 낮/밤 사이클 (실시간으로 천천히 흐름, 한 바퀴 ≈ 4.8분 = 게임 하루)
+  // 밤에서 아침(WAKE_PHASE)으로 넘어가는 순간 하루가 진행된다.
   useEffect(() => {
-    const id = window.setInterval(() => setTimePhase((t) => (t + 0.0035) % 1), 1000);
+    const id = window.setInterval(() => {
+      const prev = phaseRef.current;
+      const next = (prev + 0.0035) % 1;
+      phaseRef.current = next;
+      setTimePhase(next);
+      if (!startedRef.current) return;
+      if (prev < WAKE_PHASE && next >= WAKE_PHASE) {
+        // 새벽 → 아침: 하루 진행 (패널이 열려 있으면 닫힌 뒤로 미룬다)
+        if (pausedRef.current) pendingDawnRef.current = true;
+        else advanceRef.current(1, true);
+      } else if (prev < NIGHT_START && next >= NIGHT_START && !pausedRef.current) {
+        showToast("밤이 됐어요. 멤버들이 숙소로 돌아가 자요");
+      }
+    }, 1000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [showToast]);
+
+  // 패널/모달이 닫히면 미뤄둔 아침 하루 진행을 처리한다
+  useEffect(() => {
+    if (!pendingDawnRef.current || !started) return;
+    if (game?.gameOver) { pendingDawnRef.current = false; return; }
+    // paused는 아래 렌더 계산값이라 ref로 확인한다
+    if (pausedRef.current) return;
+    pendingDawnRef.current = false;
+    advanceRef.current(1, true);
+  });
 
   useEffect(() => {
     // 시작 선택 전에는 세이브를 건드리지 않는다
@@ -878,6 +1043,9 @@ export function App() {
   const debutReady = game.members.length >= 2 && avgStat(game.members) >= DEBUT_AVG_STAT;
   const albumCooldown = game.lastAlbumDay > 0 && game.day - game.lastAlbumDay < 14;
   const paused = panel !== null || billNotice !== null || confirmReset || confirmScout !== null || game.gameOver || resultMsg !== null || reveal !== null || storyScene !== null || eventModal !== null || miniGame !== null || audition !== null || npcTalk !== null || endingModal !== null;
+  startedRef.current = started;
+  pausedRef.current = paused;
+  const night = isNightPhase(timePhase);
   const avg = avgStat(game.members);
   const albumWaitDays = albumCooldown ? 14 - (game.day - game.lastAlbumDay) : 0;
   // 목표 배너는 어느 구간에서도 끊기지 않는다 (성장 구간 포함)
@@ -891,7 +1059,7 @@ export function App() {
     : albumCooldown ? "grow"
     : "album";
   const objectiveText =
-    performing ? `군무 공연 중! 인지도 ${Math.floor(game.fame)} · 관객 ${audienceCountForFame(game.fame)}명이 모였어요`
+    performing ? `군무 공연 중! 팀 팬덤 ${Math.floor(teamFandom(game))} · 관객 ${audienceCountForFame(teamFandom(game))}명이 모였어요`
     : game.candidate ? `${game.candidate.name} 후보가 길거리에 있어요. 다가가서 말 걸어보세요`
     : objective === "scout" ? `멤버 ${game.members.length}/${MAX_MEMBERS}명 — 길거리 탐색으로 후보를 찾으세요 (데뷔는 2명부터)`
     : objective === "train" ? `데뷔 기준 평균 ${DEBUT_AVG_STAT}까지 ${(DEBUT_AVG_STAT - avg).toFixed(1)} 남았어요 (현재 ${avg.toFixed(1)}) — 스케줄로 연습시키세요`
@@ -969,7 +1137,7 @@ export function App() {
     if (choice.kind === "good") sound(sfx.good); else if (choice.kind === "bad") sound(sfx.bad); else sound(sfx.pop);
 
     if (affection >= NEG_TARGET) {
-      const member: Member = { ...c, fatigue: 0, schedule: "dance", joinedDay: game.day, loyalty: 55 };
+      const member: Member = { ...c, fatigue: 0, schedule: "dance", joinedDay: game.day, loyalty: 55, fandom: 0 };
       sound(sfx.drumroll);
       setPanel(null);
       setGame({
@@ -1015,16 +1183,21 @@ export function App() {
     setGame({ ...game, members: game.members.map((m) => (m.id === memberId ? { ...m, schedule } : m)) });
   };
 
-  const nextDay = (days: number) => {
+  // 하루 진행 공통 경로: 버튼(1일/7일)과 밤→아침 자동 진행이 모두 여기를 거친다.
+  // 스케줄 효과·취침 회복·수익·납부·나이·이벤트·날씨가 일관되게 처리된다.
+  const advanceGameDays = (days: number, dawn: boolean) => {
     if (game.gameOver) return;
     sound(sfx.day);
     const { state, bill, summary, event } = advanceDays(game, days);
     setGame(state);
-    setTimePhase(0.34);
     const wRoll = Math.random();
     setWeather(wRoll < 0.55 ? "sunny" : wRoll < 0.75 ? "cloudy" : wRoll < 0.92 ? "rain" : "snow");
     if (bill && !state.gameOver) setBillNotice(bill);
-    else if (!state.gameOver) showToast(`${dateLabel(state.day)} · ${summary}`);
+    else if (!state.gameOver) {
+      showToast(dawn
+        ? `아침이 밝았어요! 멤버들이 일어나 활동을 시작해요 · ${dateLabel(state.day)} · ${summary}`
+        : `${dateLabel(state.day)} · ${summary}`);
+    }
     if (event && !state.gameOver) window.setTimeout(() => setEventModal(event), bill ? 900 : 350);
     if (state.gameOver) {
       sound(sfx.bad); stopPerformance();
@@ -1033,15 +1206,44 @@ export function App() {
       }
     }
   };
+  advanceRef.current = advanceGameDays;
 
-  const applyEffect = (base: GameState, effect: StoryEffect): GameState => ({
-    ...base,
-    money: base.money + (effect.money ?? 0),
-    fame: clamp(base.fame + (effect.fame ?? 0), 0, 3000),
-    fandom: clamp(base.fandom + (effect.fandom ?? 0), 0, 3000),
-    flags: effect.flag && !base.flags.includes(effect.flag) ? [...base.flags, effect.flag] : base.flags,
-    members: base.members.map((m) => ({ ...m, loyalty: clamp(m.loyalty + (effect.loyalty ?? 0), 0, 100) })),
-  });
+  const nextDay = (days: number) => {
+    if (game.gameOver) return;
+    // 버튼으로 넘긴 하루는 밤→아침 전환으로 다시 세지 않는다 (이중 진행 방지)
+    pendingDawnRef.current = false;
+    advanceGameDays(days, false);
+    phaseRef.current = 0.34;
+    setTimePhase(0.34);
+  };
+
+  // 지도 패널 시간 설정: 밤에서 아침/낮으로 바꾸면 하루가 지난 것으로 처리한다
+  const setPhaseManually = (t: number) => {
+    const prev = phaseRef.current;
+    phaseRef.current = t;
+    setTimePhase(t);
+    if (!started || game.gameOver) return;
+    if (isNightPhase(prev) && t >= WAKE_PHASE && t < 0.68) {
+      pendingDawnRef.current = false;
+      setPanel(null); // 아침 장면(기상·날짜 진행)을 바로 보여준다
+      advanceGameDays(1, true);
+    } else if (!isNightPhase(prev) && isNightPhase(t)) {
+      setPanel(null); // 멤버들이 숙소로 돌아가는 모습을 바로 보여준다
+      showToast("밤이 됐어요. 멤버들이 숙소로 돌아가 자요");
+    }
+  };
+
+  const applyEffect = (base: GameState, effect: StoryEffect): GameState => {
+    const withFan = withFandomGain(base, effect.fandom ?? 0);
+    return {
+      ...base,
+      money: base.money + (effect.money ?? 0),
+      fame: clamp(base.fame + (effect.fame ?? 0), 0, 3000),
+      fandom: withFan.fandom,
+      flags: effect.flag && !base.flags.includes(effect.flag) ? [...base.flags, effect.flag] : base.flags,
+      members: withFan.members.map((m) => ({ ...m, loyalty: clamp(m.loyalty + (effect.loyalty ?? 0), 0, 100) })),
+    };
+  };
 
   const debut = () => {
     if (!debutReady || game.debuted) return;
@@ -1049,13 +1251,17 @@ export function App() {
     const name = groupDraft.trim().slice(0, 16) || game.groupName;
     sound(sfx.fanfare);
     setPanel(null);
+    // 데뷔 순간부터 개인 팬덤지수가 쌓이기 시작한다 (쇼케이스 첫 팬)
+    const seedMembers = game.members.map((m) => ({ ...m, fandom: 6 + m.charm * 0.08 }));
     setGame({
       ...game, debuted: true, groupName: name, money: game.money - DEBUT_COST,
+      members: seedMembers,
+      fandom: seedMembers.reduce((sum, m) => sum + m.fandom, 0),
       fame: clamp(game.fame + 18, 0, 2000),
       history: [...game.history.slice(-119), { day: game.day, fame: Math.round(clamp(game.fame + 18, 0, 2000) * 10) / 10, income: 2 }],
-      log: [`${name} 데뷔! 쇼케이스를 마치고 인지도 ${Math.floor(game.fame + 18)}로 시작해요. 앨범을 발매하세요!`, ...game.log].slice(0, 40),
+      log: [`${name} 데뷔! 이제부터 멤버 개인 팬덤지수가 쌓이고, 합산이 팀 팬덤지수가 돼요. 앨범과 홍보로 팬덤을 키워 CF 섭외를 받으세요!`, ...game.log].slice(0, 40),
     });
-    showToast(`${name} 데뷔 쇼케이스 시작! 이제 앨범을 발매하세요`);
+    showToast(`${name} 데뷔! 이제 팬덤지수가 쌓여요. 앨범을 발매하세요`);
     startPerformance(16);
   };
 
@@ -1084,7 +1290,7 @@ export function App() {
       ...game,
       money: game.money - concept.cost,
       fame: clamp(game.fame + score * 0.35, 0, 3000),
-      fandom: clamp(game.fandom + score * (concept.key === "fresh" ? 0.45 : 0.28), 0, 3000),
+      ...withFandomGain(game, score * (concept.key === "fresh" ? 0.5 : 0.4)),
       history: [...game.history.slice(-119), { day: game.day, fame: Math.round(clamp(game.fame + score * 0.35, 0, 3000) * 10) / 10, income: Math.round((clamp(game.fame + score * 0.35, 0, 3000) * score) / 220) }],
       albums: [...game.albums, { title, concept: concept.label, score, statScore, songScore, day: game.day, review }],
       lastAlbumDay: game.day,
@@ -1106,11 +1312,15 @@ export function App() {
     setConfirmNewStart(false);
     setConfirmScout(null);
     setMenuOpen(false);
-    setStarted(true);
+    setHasSave(false);
+    setIntroStep(0);
+    setScreen("intro");
     setResultMsg(null);
+    pendingDawnRef.current = false;
+    phaseRef.current = 0.36;
+    setTimePhase(0.36);
     stopPerformance();
     saveRef.current(fresh);
-    showToast("새 기획사를 시작했어요!");
   };
 
   // ---------- 확장 액션 ----------
@@ -1193,28 +1403,31 @@ export function App() {
       members: game.members.map((m) => ({ ...m })),
     };
     let rewardText = "";
+    const miniPracticeMult = game.debuted ? 0.3 : 1.3;
     if (kind === "rhythm" && member) {
-      const gain = Math.round((result.score / 100) * 6 * scale * 10) / 10;
+      const gain = Math.round((result.score / 100) * 6 * scale * miniPracticeMult * 10) / 10;
       const fameGain = Math.round(result.score / 12 * scale * (game.strategy === "performance" ? 1.5 : 1));
-      const moneyGain = Math.round(result.score * 0.35 * scale);
+      const moneyGain = game.debuted ? Math.round(result.score * 0.35 * scale) : 0;
       next.members = next.members.map((m) => m.id === member.id
         ? { ...m, dance: clamp(m.dance + gain, 0, 150), fatigue: clamp(m.fatigue + 12, 0, 100) } : m);
       next = { ...next, fame: clamp(next.fame + fameGain, 0, 3000), money: next.money + moneyGain, totalConcerts: next.totalConcerts + 1 };
-      rewardText = `${member.name} 춤 +${gain} · 인지도 +${fameGain} · 공연 수익 +${moneyGain}만원`;
+      rewardText = game.debuted
+        ? `${member.name} 춤 +${gain} · 인지도 +${fameGain} · 공연 수익 +${moneyGain}만원`
+        : `${member.name} 춤 +${gain} · 인지도 +${fameGain} (연습생은 아직 수익이 없어요)`;
       startPerformance(10);
     } else if (kind === "vocal" && member) {
-      const gain = Math.round((result.score / 100) * 6 * scale * 10) / 10;
+      const gain = Math.round((result.score / 100) * 6 * scale * miniPracticeMult * 10) / 10;
       next.members = next.members.map((m) => m.id === member.id
         ? { ...m, vocal: clamp(m.vocal + gain, 0, 150), fatigue: clamp(m.fatigue + 10, 0, 100) } : m);
       rewardText = `${member.name} 보컬 +${gain}`;
     } else if (kind === "memory") {
-      const moneyGain = Math.round(result.score * 0.45 * scale);
+      const moneyGain = game.debuted ? Math.round(result.score * 0.45 * scale) : 0;
       const fandomGain = Math.round(result.score * 0.22 * scale);
       next = {
         ...next, money: next.money + moneyGain, totalEarned: next.totalEarned + moneyGain,
-        fandom: clamp(next.fandom + fandomGain, 0, 3000),
+        ...withFandomGain(next, fandomGain),
       };
-      rewardText = `굿즈 판매 수익 +${moneyGain}만원 · 팬덤 +${fandomGain}`;
+      rewardText = game.debuted ? `굿즈 판매 수익 +${moneyGain}만원 · 팬덤 +${fandomGain}` : "굿즈를 정리했어요 (데뷔 전에는 팬덤·수익이 없어요)";
       if (result.score >= 80) {
         const granted = grantPhotocard(next);
         next = { ...next, photocards: granted.photocards };
@@ -1222,14 +1435,14 @@ export function App() {
       }
     } else if (kind === "fan") {
       const fandomGain = Math.round(result.score * 0.55 * scale * (game.strategy === "fandom" ? 1.6 : 1));
-      const moneyGain = Math.round(result.score * 0.5 * scale);
+      const moneyGain = game.debuted ? Math.round(result.score * 0.5 * scale) : 0;
       next = {
-        ...next, fandom: clamp(next.fandom + fandomGain, 0, 3000),
+        ...next, ...withFandomGain(next, fandomGain),
         fame: clamp(next.fame + Math.round(result.score / 14 * scale), 0, 3000),
         money: next.money + moneyGain, totalEarned: next.totalEarned + moneyGain,
         fanMeetings: next.fanMeetings + 1,
       };
-      rewardText = `팬덤 +${fandomGain} · 굿즈 수익 +${moneyGain}만원`;
+      rewardText = game.debuted ? `팬덤 +${fandomGain} · 굿즈 수익 +${moneyGain}만원` : "아직 팬덤이 없어요. 데뷔하면 팬미팅으로 팬덤이 쌓여요";
     }
     if (result.score >= 90 && !next.trophies.includes("미니게임 마스터")) {
       next.trophies = [...next.trophies, "미니게임 마스터"];
@@ -1282,11 +1495,11 @@ ${rewardText}`, ok: result.score >= 50 });
     const level = game.staff[key];
     if (level >= 3) { showToast("이미 최고 레벨이에요"); return; }
     const cost = def.baseCost * (level + 1);
-    if (game.money < cost) { showToast(`${def.label} 고용 비용 ${cost}만원이 부족해요`); return; }
+    if (game.money < cost) { showToast(`${def.label} 섭외 비용 ${cost}만원이 부족해요`); return; }
     sound(sfx.coin);
     setGame({ ...game, money: game.money - cost, staff: { ...game.staff, [key]: level + 1 },
-      log: [`${def.label} Lv.${level + 1} 고용/승급 (-${cost}만원, 월급 ${def.salary}만원)`, ...game.log].slice(0, 40) });
-    showToast(`${def.label} Lv.${level + 1}! ${def.desc}`);
+      log: [`${def.label} ${level === 0 ? "섭외" : `Lv.${level + 1} 승급`} (-${cost}만원, 월급 ${def.salary * (level + 1)}만원)`, ...game.log].slice(0, 40) });
+    showToast(level === 0 ? `${def.label} 섭외 완료! ${def.desc}` : `${def.label} Lv.${level + 1}! ${def.desc}`);
   };
   const buyFacility = (key: "practice" | "studio" | "dorm") => {
     const def = FACILITY_DEFS.find((d) => d.key === key)!;
@@ -1314,6 +1527,74 @@ ${rewardText}`, ok: result.score >= 50 });
       log: [`의상 「${outfit.label}」 구매·착용 (-${outfit.cost}만원)`, ...game.log].slice(0, 40) });
     showToast(`${outfit.label} 구매! 전 멤버 매력 +${outfit.charm}`);
   };
+  // 건물 이사: 반지하 → 작은 사무실 → 중형 빌딩 → 대형 사옥
+  const moveBuilding = () => {
+    const next = BUILDINGS[game.building + 1];
+    if (!next) { showToast("이미 대형 사옥이에요"); return; }
+    if (game.money < next.moveCost) { showToast(`이사 비용 ${fmtMoney(next.moveCost)}이 부족해요 (자산 ${fmtMoney(game.money)})`); return; }
+    sound(sfx.fanfare);
+    setGame({
+      ...game, money: game.money - next.moveCost, building: game.building + 1,
+      fame: clamp(game.fame + 5, 0, 3000),
+      log: [`${buildingOf(game).name}에서 ${next.name}(으)로 이사했어요! 월 임대료 ${next.rent}만원, 연습 환경과 섭외 조건이 좋아졌어요.`, ...game.log].slice(0, 40),
+    });
+    setPanel(null);
+    setTeleport({ x: 11.5, z: -1.5, nonce: ++teleportSeq.current });
+    showToast(`${next.name}(으)로 이사 완료! 연습 효율·섭외 조건 상승`);
+    startPerformance(8);
+  };
+
+  // CF/섭외 오퍼 수락·거절
+  const acceptOffer = (offerId: string) => {
+    const offer = game.offers.find((o) => o.id === offerId);
+    if (!offer) return;
+    sound(sfx.coin);
+    const withFan = withFandomGain(game, offer.fandomGain, offer.memberId);
+    setGame({
+      ...game,
+      money: game.money + offer.reward, totalEarned: game.totalEarned + offer.reward,
+      fame: clamp(game.fame + offer.fameGain, 0, 3000),
+      members: withFan.members.map((m) => m.id === offer.memberId
+        ? { ...m, fatigue: clamp(m.fatigue + offer.fatigue, 0, 100) } : m),
+      fandom: withFan.fandom,
+      offers: game.offers.filter((o) => o.id !== offerId),
+      log: [`${offer.memberName} ${offer.brand} ${offer.kind} 완료! 보수 +${offer.reward}만원, 개인 팬덤 +${offer.fandomGain}`, ...game.log].slice(0, 40),
+    });
+    showToast(`${offer.memberName} ${offer.kind} 완료! +${offer.reward}만원`);
+  };
+  const declineOffer = (offerId: string) => {
+    const offer = game.offers.find((o) => o.id === offerId);
+    setGame({ ...game, offers: game.offers.filter((o) => o.id !== offerId) });
+    if (offer) showToast(`${offer.memberName} ${offer.kind} 섭외를 거절했어요`);
+  };
+
+  // 대표 직접 홍보: 스태프가 없을 때는 대표가 아이돌을 데리고 다니며 홍보한다 (하루 1회).
+  // 마케팅 실장이 있으면 효과가 커지고, 자동 홍보까지 더해진다.
+  const manualPromo = () => {
+    if (game.lastManualPromoDay === game.day) { showToast("대표 직접 홍보는 하루에 한 번만 할 수 있어요"); return; }
+    if (game.members.length === 0) { showToast("먼저 멤버를 영입하세요"); return; }
+    sound(sfx.good);
+    const marketing = game.staff.promo;
+    if (!game.debuted) {
+      setGame({
+        ...game, lastManualPromoDay: game.day,
+        fame: clamp(game.fame + 1 + marketing, 0, 3000),
+        log: [`대표님이 연습생들을 데리고 거리 홍보를 했어요. 인지도 +${1 + marketing} (팬덤은 데뷔 후부터 쌓여요)`, ...game.log].slice(0, 40),
+      });
+      showToast(`대표 직접 홍보 완료! 인지도 +${1 + marketing}`);
+    } else {
+      const gain = 3 + marketing * 2;
+      setGame({
+        ...game, lastManualPromoDay: game.day,
+        fame: clamp(game.fame + 2 + marketing, 0, 3000),
+        ...withFandomGain(game, gain),
+        log: [`대표님이 멤버들과 동행 홍보를 했어요. 팀 팬덤 +${gain}${marketing > 0 ? ` (마케팅 실장 Lv.${marketing} 동행)` : ""}`, ...game.log].slice(0, 40),
+      });
+      showToast(`대표 동행 홍보 완료! 팀 팬덤 +${gain}`);
+    }
+    startPerformance(6);
+  };
+
   const setStrategy = (id: string) => {
     if (game.strategy === id) return;
     sound(sfx.pop);
@@ -1366,7 +1647,7 @@ ${rewardText}`, ok: result.score >= 50 });
       ...game,
       money: game.money + q.rewardMoney,
       fame: clamp(game.fame + q.rewardFame, 0, 3000),
-      fandom: clamp(game.fandom + q.rewardFandom, 0, 3000),
+      ...withFandomGain(game, q.rewardFandom),
       quests: game.quests.filter((x) => x.id !== questId),
       completedQuests: [...game.completedQuests, q.defId],
       trackedQuestId: game.trackedQuestId === questId ? null : game.trackedQuestId,
@@ -1394,7 +1675,7 @@ ${rewardText}`, ok: result.score >= 50 });
       ...game,
       money: game.money + def.rewardMoney,
       fame: clamp(game.fame + def.rewardFame, 0, 3000),
-      fandom: clamp(game.fandom + def.rewardFandom, 0, 3000),
+      ...withFandomGain(game, def.rewardFandom),
       goalClaims: { ...game.goalClaims, [def.id]: def.period === "daily" ? `day-${game.day}` : "once" },
       log: [`${def.tier} 목표 달성: 「${def.label}」 보상 ${rewardTextOf(def.rewardMoney, def.rewardFame, def.rewardFandom)}`, ...game.log].slice(0, 40),
     });
@@ -1473,7 +1754,6 @@ ${rewardText}`, ok: result.score >= 50 });
     const loyaltyGain = itemId === "latte" ? 3 : itemId === "cake" ? 4 : 0;
     setGame({
       ...game, money: game.money - item.cost,
-      fandom: clamp(game.fandom + (itemId === "tea" ? 2 : 0), 0, 3000),
       members: game.members.map((m) => ({
         ...m,
         fatigue: clamp(m.fatigue - fatigueCut, 0, 100),
@@ -1491,7 +1771,7 @@ ${rewardText}`, ok: result.score >= 50 });
     sound(sfx.coin);
     setGame({
       ...game, money: game.money - item.cost,
-      fandom: clamp(game.fandom + item.fandom, 0, 3000),
+      ...withFandomGain(game, item.fandom),
       goods: { ...game.goods, [item.id]: (game.goods[item.id] ?? 0) + 1 },
       counters: bumpCounter(game, "shop"), daily: bumpDaily(game, "shop"),
       log: [`상점에서 ${item.label} 구매 (-${item.cost}만원) · 팬덤 +${item.fandom}`, ...game.log].slice(0, 40),
@@ -1521,7 +1801,7 @@ ${rewardText}`, ok: result.score >= 50 });
     sound(sfx.fanfare);
     setGame({
       ...game, photocards: granted.photocards,
-      fandom: clamp(game.fandom + fandomGain, 0, 3000),
+      ...withFandomGain(game, fandomGain, member?.id),
       fame: clamp(game.fame + 2, 0, 3000),
       counters: bumpCounter(game, "photo"), daily: bumpDaily(game, "photo"),
       log: [`포토존에서 ${member?.name ?? "멤버"} 사진 촬영 · 포토카드 「${granted.cardLabel}」 획득 · 팬덤 +${fandomGain}`, ...game.log].slice(0, 40),
@@ -1537,7 +1817,7 @@ ${rewardText}`, ok: result.score >= 50 });
     setPanel(null);
     setGame({
       ...game, money: game.money + 40, totalEarned: game.totalEarned + 40,
-      fandom: clamp(game.fandom + 18, 0, 3000),
+      ...withFandomGain(game, 18),
       fame: clamp(game.fame + 8, 0, 3000),
       photocards: granted.photocards,
       festivalClaimed: [...game.festivalClaimed, festival.periodKey],
@@ -1571,14 +1851,18 @@ ${rewardText}`, ok: result.score >= 50 });
     else if (id === "stage") setPanel("stage");
     else if (id.startsWith("member:")) {
       const m = game.members.find((x) => x.id === id.slice(7));
-      if (m) showToast(`${m.name}: "${MEMBER_LINES[m.schedule]}"`);
+      if (m) {
+        showToast(night && !performing
+          ? `${m.name}은(는) 숙소에서 쿨쿨 자고 있어요. 아침에 일어나면 스케줄대로 활동해요`
+          : `${m.name}: "${MEMBER_LINES[m.schedule]}"`);
+      }
       setPanel("schedule");
     } else if (id.startsWith("npc:")) {
       const npc = NPC_DEFS.find((n) => n.name === id.slice(4));
       if (npc) setNpcTalk(npc);
     } else if (id.startsWith("zone:")) {
       const zid = id.slice(5);
-      if (zid === "hongdae" || zid === "school" || zid === "gangnam") scout(zid);
+      if (zid === "hongdae" || zid === "school" || zid === "gangnam" || zid === "daehakro" || zid === "seongsu") scout(zid);
       else if (zid === "studio") { setPanel("minigame"); }
       else if (zid === "dorm") setPanel("decorate");
       else if (zid === "cafe") openFun("cafe");
@@ -1638,84 +1922,213 @@ ${rewardText}`, ok: result.score >= 50 });
     goals: "목표",
     decorate: "꾸미기",
     fun: "즐길거리",
+    offers: "CF · 섭외 오퍼",
   };
-  const timeLabel = timePhase < 0.22 || timePhase > 0.86 ? "밤" : timePhase < 0.38 ? "아침" : timePhase < 0.68 ? "낮" : "노을";
+  const timeLabel = night ? "밤" : timePhase < 0.38 ? "아침" : timePhase < 0.68 ? "낮" : "노을";
   const TimeIcon = timeLabel === "밤" ? Moon : timeLabel === "노을" ? Sunset : Sun;
   const weatherLabel = weather === "sunny" ? "맑음" : weather === "cloudy" ? "흐림" : weather === "rain" ? "비" : "눈";
   const WeatherIcon = weather === "rain" ? CloudRain : weather === "snow" ? CloudSnow : weather === "cloudy" ? Cloud : Sun;
   const candidateDistrict = DISTRICTS[game.district] ?? DISTRICTS.street!;
   const equipped = outfitOf(game);
 
-  // ---------- 시작 선택 (기존 세이브가 있을 때만) ----------
-  if (!started && hasSave) {
+  // ---------- 타이틀 메뉴 · 인트로 · 설정 ----------
+  const INTRO_SCENES = [
+    {
+      bg: "linear-gradient(180deg,#2b2430 0%,#4a2c4d 55%,#7a3b5e 100%)",
+      speaker: "대표님", look: { hair: "#2b2430", outfit: "#2e3a5c", style: 1, skin: "#ffe3d3", gender: "male" as Gender },
+      title: "반지하에서 시작하는 꿈",
+      text: "대형 기획사를 그만두고 나온 대표. 남은 건 반지하 연습실 하나와 통장 잔고 500만원뿐이다.",
+    },
+    {
+      bg: "linear-gradient(180deg,#3b2a4a 0%,#6b3a5e 55%,#b85c7a 100%)",
+      speaker: "서연", look: { hair: "#6b4226", outfit: "#ff5a76", style: 0, skin: "#ffe3d3", gender: "female" as Gender },
+      title: "첫 번째 연습생",
+      text: "\"대표님, 저 정말 아이돌이 되고 싶어요.\" 길거리에서 만난 일반인 서연이 첫 연습생이 됐다. 캐스팅은 언제나 일반인부터 시작한다.",
+    },
+    {
+      bg: "linear-gradient(180deg,#24304d 0%,#3b4a7a 55%,#7a6bb8 100%)",
+      speaker: "대표님", look: { hair: "#2b2430", outfit: "#2e3a5c", style: 1, skin: "#ffe3d3", gender: "male" as Gender },
+      title: "연습생 때 확 키워라",
+      text: "연습생 때는 능력치가 확 오르지만 수익도 팬덤도 없다. 데뷔하면 팬덤지수가 쌓이고 CF 섭외가 들어오지만, 능력치 상승은 미미해진다. 데뷔 타이밍이 공략의 핵심이다.",
+    },
+    {
+      bg: "linear-gradient(180deg,#4d2a3a 0%,#8a4a5e 55%,#ff9e6b 100%)",
+      speaker: "대표님", look: { hair: "#2b2430", outfit: "#2e3a5c", style: 1, skin: "#ffe3d3", gender: "male" as Gender },
+      title: "반지하에서 대형 사옥까지",
+      text: "개인 팬덤지수의 합이 팀 팬덤지수다. 돈을 벌어 작은 사무실, 중형 빌딩, 대형 사옥으로 이사 가자. 매니저와 마케팅 실장을 섭외하면 대표 혼자 뛰지 않아도 된다.",
+    },
+  ];
+  if (screen === "intro") {
+    const scene = INTRO_SCENES[introStep] ?? INTRO_SCENES[0]!;
+    const last = introStep >= INTRO_SCENES.length - 1;
+    const finishIntro = () => {
+      setScreen(null);
+      setStarted(true);
+      setTeleport({ x: 11.5, z: -1.5, nonce: ++teleportSeq.current });
+      showToast("반지하 연습실에서 시작해요! 거리를 돌며 멤버를 캐스팅하세요");
+    };
     return (
       <OneScreen>
-        <div className="mx-auto flex h-full w-full max-w-[520px] flex-col items-center justify-center bg-gradient-to-b from-[#fff6ec] via-[#ffeef2] to-[#e6f8f3] px-5 py-8 select-none">
-          <Disc3 className="float-slow text-[#ff5a76]" size={58} aria-hidden />
-          <h1 className="mt-3 text-center font-display text-[26px] leading-tight">기획사 문을 열까요?</h1>
-          <p className="mt-1 text-center text-[13.5px] font-bold text-[#8a7a88]">저장된 기획사가 있어요. 이어서 키우거나, 새 기획사로 시작할 수 있어요.</p>
-
-          <section aria-label="저장된 기획사" className="mt-5 w-full max-w-[380px] rounded-[28px] bg-white p-4 shadow-[0_12px_36px_rgba(255,90,118,0.18)]">
-            <div className="flex items-center gap-2">
-              <span className="font-display text-[19px]">{game.debuted ? game.groupName : "데뷔 준비 중"}</span>
-              <span className="rounded-full bg-[#ffe0e8] px-2 py-0.5 text-[11px] font-bold text-[#e5484d]">
-                {game.debuted ? "활동 중" : "연습생 육성"}
-              </span>
-              <span className="ml-auto text-[12px] font-bold text-[#8a7a88]">{dateLabel(game.day)}</span>
+        <div className="mx-auto flex h-full w-full max-w-[520px] flex-col select-none" style={{ background: scene.bg }}>
+          <div className="flex items-center justify-between px-4 pt-4">
+            <span className="rounded-full bg-white/15 px-3 py-1 text-[12px] font-bold text-white">
+              인트로 {introStep + 1}/{INTRO_SCENES.length}
+            </span>
+            <button type="button" onClick={finishIntro} aria-label="인트로 건너뛰기"
+              className="rounded-full bg-white/15 px-3.5 py-1.5 text-[12.5px] font-bold text-white active:scale-95">
+              건너뛰기
+            </button>
+          </div>
+          <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+            <div className="pop-in rounded-[36px] bg-white/12 p-3 shadow-2xl" key={introStep}>
+              <PersonAvatar look={scene.look} size={150} />
             </div>
-            <dl className="mt-3 grid grid-cols-3 gap-1.5 text-center">
-              <div className="rounded-2xl bg-[#fff6ec] py-2">
-                <dt className="text-[11px] font-bold text-[#8a7a88]">멤버</dt>
-                <dd className="font-display text-[16px]">{game.members.length}명</dd>
-              </div>
-              <div className="rounded-2xl bg-[#fff6ec] py-2">
-                <dt className="text-[11px] font-bold text-[#8a7a88]">자산</dt>
-                <dd className="font-display text-[16px]">{fmtMoney(game.money)}</dd>
-              </div>
-              <div className="rounded-2xl bg-[#fff6ec] py-2">
-                <dt className="text-[11px] font-bold text-[#8a7a88]">인지도</dt>
-                <dd className="font-display text-[16px]">{Math.floor(game.fame)}</dd>
-              </div>
-            </dl>
-            <p className="mt-2.5 text-center text-[12.5px] font-bold text-[#5c4a58]">
-              {game.members.map((m) => m.name).join(" · ") || "멤버 없음"}
-              <span className="text-[#8a7a88]"> · 탐색 {game.scoutCount}회 · 앨범 {game.albums.length}장</span>
-            </p>
-          </section>
-
-          {!confirmNewStart ? (
-            <div className="mt-5 flex w-full max-w-[380px] flex-col gap-2">
-              <button type="button" onClick={() => setStarted(true)}
-                className="flex items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#ff5a76] to-[#ff9e6b] py-3.5 font-display text-[18px] text-white shadow-[0_8px_22px_rgba(255,90,118,0.45)] active:scale-95">
-                <Play size={19} aria-hidden /> 이어하기
-              </button>
-              <button type="button" onClick={() => setConfirmNewStart(true)}
-                className="rounded-full bg-white py-3 font-display text-[16px] text-[#5c4a58] shadow active:scale-95">
-                새 기획사 시작하기
-              </button>
+            <p className="mt-5 rounded-full bg-white/15 px-3 py-1 text-[12px] font-bold text-[#ffd166]">{scene.speaker}</p>
+            <h1 className="mt-2 font-display text-[28px] leading-tight text-white">{scene.title}</h1>
+            <p className="mt-3 max-w-[380px] text-[15px] leading-relaxed font-bold text-white/90">{scene.text}</p>
+          </div>
+          <div className="px-5 pb-8">
+            <div className="mb-4 flex justify-center gap-1.5" aria-hidden>
+              {INTRO_SCENES.map((_, i) => (
+                <span key={i} className={`h-2 rounded-full transition-all ${i === introStep ? "w-7 bg-[#ffd166]" : "w-2 bg-white/35"}`} />
+              ))}
             </div>
-          ) : (
-            <div className="modal-in mt-5 w-full max-w-[380px] rounded-[28px] bg-white p-4 text-center shadow" role="dialog" aria-label="새 기획사 확인">
-              <h2 className="font-display text-[19px]">정말 새 기획사로 시작할까요?</h2>
-              <p className="mt-1 text-[13px] leading-relaxed text-[#8a7a88]">
-                지금까지 키운 멤버 {game.members.length}명과 기록이 사라지고, 자산 {fmtMoney(START_MONEY)}부터 다시 시작해요.
-              </p>
-              <div className="mt-4 flex gap-2">
-                <button type="button" onClick={() => setConfirmNewStart(false)}
-                  className="flex-1 rounded-full bg-[#ffe0e8] py-2.5 font-bold text-[#e5484d] active:scale-95">
-                  돌아가기
-                </button>
-                <button type="button" onClick={() => void resetGame()}
-                  className="flex-1 rounded-full bg-[#2b2430] py-2.5 font-bold text-white active:scale-95">
-                  새 기획사 시작
-                </button>
-              </div>
-            </div>
-          )}
+            <button type="button" aria-label={last ? "반지하에서 시작하기" : "인트로 다음 장면"}
+              onClick={() => { sound(sfx.pop); if (last) finishIntro(); else setIntroStep(introStep + 1); }}
+              className="w-full rounded-full bg-gradient-to-r from-[#ff5a76] to-[#ff9e6b] py-4 font-display text-[18px] text-white shadow-[0_10px_28px_rgba(255,90,118,0.55)] active:scale-95">
+              {last ? "반지하에서 시작하기" : "다음"}
+            </button>
+          </div>
         </div>
       </OneScreen>
     );
   }
+  if (screen === "settings") {
+    return (
+      <OneScreen>
+        <div className="mx-auto flex h-full w-full max-w-[520px] flex-col bg-gradient-to-b from-[#fff6ec] via-[#ffeef2] to-[#e6f8f3] px-5 py-6 select-none">
+          <h1 className="font-display text-[26px]">설정 · 게임 방법</h1>
+          <div className="mt-4 rounded-[28px] bg-white p-4 shadow">
+            <div className="flex items-center justify-between">
+              <span className="text-[15px] font-bold">사운드</span>
+              <button type="button" aria-label={game.muted ? "사운드 켜기" : "사운드 끄기"} aria-pressed={!game.muted}
+                onClick={() => setGame({ ...game, muted: !game.muted })}
+                className={`flex items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-bold text-white active:scale-95 ${game.muted ? "bg-[#8a7a88]" : "bg-[#2bb3a3]"}`}>
+                {game.muted ? <VolumeX size={16} aria-hidden /> : <Volume2 size={16} aria-hidden />}
+                {game.muted ? "꺼짐" : "켜짐"}
+              </button>
+            </div>
+          </div>
+          <div className="mt-3 flex-1 overflow-y-auto rounded-[28px] bg-white p-4 shadow">
+            <h2 className="font-display text-[17px]">이렇게 키워요</h2>
+            <ul className="mt-2 list-disc space-y-1.5 pl-5 text-[13.5px] leading-relaxed text-[#5c4a58]">
+              <li><b>캐스팅</b>: 길거리 일반인을 심리전으로 설득해 연습생으로 영입해요. 잠재력은 합류 후 공개돼요.</li>
+              <li><b>연습생 육성</b>: 연습으로 능력치가 확 올라요. 대신 수익·팬덤은 없어요. 데뷔 전에 충분히 키워두세요.</li>
+              <li><b>데뷔</b>: 멤버 2명 이상, 평균 능력치 {DEBUT_AVG_STAT} 이상이면 데뷔. 이후 개인 팬덤지수(=개인 레벨)가 쌓이고 합산이 팀 팬덤지수가 돼요. 능력치 상승은 미미해져요.</li>
+              <li><b>수익</b>: 앨범·공연·방송·CF 섭외. 개인 팬덤이 높을수록 섭외가 자주, 비싸게 들어와요.</li>
+              <li><b>이사</b>: 반지하 → 작은 사무실 → 중형 빌딩 → 대형 사옥. 임대료는 오르지만 연습 환경과 섭외 조건이 좋아져요.</li>
+              <li><b>스태프</b>: 처음엔 대표가 직접 동행 홍보해요. 매니저·마케팅 실장·트레이너를 섭외하면 자동화와 보너스가 붙고 월급이 나가요.</li>
+              <li><b>하루의 흐름</b>: 밤에는 멤버가 숙소에서 자고, 아침이 되면 하루가 지나 스케줄·수익·납부가 처리돼요.</li>
+              <li><b>경영</b>: 매월 임대료·공과금·월급·생활비 납부. 자산이 마이너스가 되면 게임오버예요.</li>
+            </ul>
+          </div>
+          <button type="button" onClick={() => setScreen("title")} aria-label="타이틀로 돌아가기"
+            className="mt-4 w-full rounded-full bg-[#2b2430] py-3.5 font-display text-[16px] text-white active:scale-95">
+            타이틀로 돌아가기
+          </button>
+        </div>
+      </OneScreen>
+    );
+  }
+  if (screen === "title") {
+    return (
+      <OneScreen>
+        <div className="mx-auto flex h-full w-full max-w-[520px] flex-col overflow-y-auto select-none"
+          style={{ background: "linear-gradient(180deg,#2b2430 0%,#4a2c4d 42%,#7a3b5e 72%,#ff9e6b 130%)" }}>
+          <div className="flex flex-1 flex-col items-center justify-center px-5 pt-10 pb-4 text-center">
+            <p className="rounded-full bg-white/15 px-3.5 py-1 text-[12px] font-bold tracking-wide text-[#ffd166]">
+              반지하에서 대형 사옥까지
+            </p>
+            <h1 className="mt-3 font-display text-[52px] leading-none text-white drop-shadow-[0_6px_24px_rgba(255,90,118,0.65)]">
+              아이돌 키우기
+            </h1>
+            <p className="mt-2.5 max-w-[360px] text-[14px] leading-relaxed font-bold text-white/85">
+              일반인을 캐스팅해 연습생으로 키우고, 데뷔시켜 팬덤을 쌓고, 더 큰 건물로 이사 가는 기획사 경영 시뮬레이션
+            </p>
+            <div className="mt-5 flex items-end justify-center gap-1" aria-hidden>
+              {(hasSave ? game.members.slice(0, 5) : [
+                { id: "t1", look: { hair: "#6b4226", outfit: "#ff5a76", style: 0, skin: "#ffe3d3", gender: "female" as Gender } },
+                { id: "t2", look: { hair: "#2b2430", outfit: "#3b82f6", style: 1, skin: "#ffd9c4", gender: "male" as Gender } },
+                { id: "t3", look: { hair: "#d94f70", outfit: "#ffd166", style: 3, skin: "#ffe9dc", gender: "female" as Gender } },
+              ]).map((m, i) => (
+                <div key={m.id} className={i % 2 ? "dance-bounce" : "float-slow"} style={{ animationDelay: `${i * 0.18}s` }}>
+                  <PersonAvatar look={m.look} size={hasSave && game.members.length > 3 ? 64 : 78} />
+                </div>
+              ))}
+            </div>
+            {hasSave && (
+              <section aria-label="저장된 기획사" className="mt-5 w-full max-w-[380px] rounded-[24px] bg-white/12 p-3.5 text-white backdrop-blur-sm">
+                <div className="flex items-center gap-2">
+                  <span className="font-display text-[17px]">{game.debuted ? game.groupName : "데뷔 준비 중"}</span>
+                  <span className="rounded-full bg-[#ff5a76] px-2 py-0.5 text-[11px] font-bold">
+                    {game.debuted ? `팀 팬덤 ${Math.floor(teamFandom(game))} · Lv.${fandomLv(teamFandom(game))}` : "연습생 육성"}
+                  </span>
+                  <span className="ml-auto text-[12px] font-bold text-white/75">{dateLabel(game.day)}</span>
+                </div>
+                <p className="mt-1 text-left text-[12.5px] font-bold text-white/85">
+                  {buildingOf(game).name} · 멤버 {game.members.length}명 · 자산 {fmtMoney(game.money)} · 인지도 {Math.floor(game.fame)}
+                </p>
+                <p className="text-left text-[12px] text-white/70">
+                  {game.members.map((m) => m.name).join(" · ") || "멤버 없음"} · 앨범 {game.albums.length}장
+                </p>
+              </section>
+            )}
+          </div>
+          <div className="px-5 pb-8">
+            {!confirmNewStart ? (
+              <div className="mx-auto flex w-full max-w-[380px] flex-col gap-2">
+                {hasSave && (
+                  <button type="button" aria-label="이어하기"
+                    onClick={() => { sound(sfx.pop); setScreen(null); setStarted(true); }}
+                    className="flex items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#ff5a76] to-[#ff9e6b] py-4 font-display text-[19px] text-white shadow-[0_10px_28px_rgba(255,90,118,0.55)] active:scale-95">
+                    <Play size={20} aria-hidden /> 이어하기
+                  </button>
+                )}
+                <button type="button" aria-label="새 게임 시작하기"
+                  onClick={() => { sound(sfx.pop); if (hasSave) setConfirmNewStart(true); else void resetGame(); }}
+                  className={`rounded-full py-3.5 font-display text-[17px] active:scale-95 ${hasSave ? "bg-white text-[#5c4a58] shadow" : "bg-gradient-to-r from-[#ff5a76] to-[#ff9e6b] text-white shadow-[0_10px_28px_rgba(255,90,118,0.55)]"}`}>
+                  새 게임 · 반지하에서 시작
+                </button>
+                <button type="button" aria-label="설정과 게임 방법 열기"
+                  onClick={() => { sound(sfx.pop); setScreen("settings"); }}
+                  className="rounded-full bg-white/15 py-3 font-display text-[15px] text-white active:scale-95">
+                  설정 · 게임 방법
+                </button>
+              </div>
+            ) : (
+              <div className="modal-in mx-auto w-full max-w-[380px] rounded-[28px] bg-white p-4 text-center shadow" role="dialog" aria-label="새 게임 확인">
+                <h2 className="font-display text-[19px]">정말 새 게임으로 시작할까요?</h2>
+                <p className="mt-1 text-[13px] leading-relaxed text-[#8a7a88]">
+                  지금까지 키운 멤버 {game.members.length}명과 기록이 사라지고, 반지하 연습실과 자산 {fmtMoney(START_MONEY)}부터 다시 시작해요.
+                </p>
+                <div className="mt-4 flex gap-2">
+                  <button type="button" onClick={() => setConfirmNewStart(false)} aria-label="새 게임 취소"
+                    className="flex-1 rounded-full bg-[#ffe0e8] py-2.5 font-bold text-[#e5484d] active:scale-95">
+                    돌아가기
+                  </button>
+                  <button type="button" onClick={() => void resetGame()} aria-label="새 게임 확정"
+                    className="flex-1 rounded-full bg-[#2b2430] py-2.5 font-bold text-white active:scale-95">
+                    새 게임 시작
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </OneScreen>
+    );
+  }
+
 
   // ---------- render ----------
   return (
@@ -1728,7 +2141,7 @@ ${rewardText}`, ok: result.score >= 50 });
               <CalendarDays size={15} className="text-[#ffb8c5]" aria-hidden /> {dateLabel(game.day)}
             </span>
             <span className="min-w-0 truncate rounded-full bg-white/12 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap">
-              {game.debuted ? `${game.groupName} 활동` : "데뷔 준비"} · {game.members.length}/{MAX_MEMBERS}명
+              {buildingOf(game).name} · {game.debuted ? game.groupName : `데뷔 준비 ${game.members.length}/${MAX_MEMBERS}명`}
             </span>
             <span className="flex shrink-0 items-center gap-1 rounded-full bg-white/12 px-2 py-0.5 text-[11px] font-bold whitespace-nowrap" aria-label={`현재 ${timeLabel}, 날씨 ${weatherLabel}`}>
               <TimeIcon size={12} className="text-[#ffd166]" aria-hidden /> {timeLabel}
@@ -1756,7 +2169,9 @@ ${rewardText}`, ok: result.score >= 50 });
               <p className="flex items-center gap-1 text-[10px] font-bold text-white/70"><Star size={11} aria-hidden /> 인지도</p>
               <p className="font-display text-[15px] leading-tight">
                 {Math.floor(game.fame)}
-                <span className="ml-1 text-[11px] text-[#ffb8c5]">팬덤 {Math.floor(game.fandom)}</span>
+                <span className="ml-1 text-[11px] text-[#ffb8c5]">
+                  {game.debuted ? `팀 팬덤 ${Math.floor(teamFandom(game))} Lv.${fandomLv(teamFandom(game))}` : "팬덤 데뷔 후"}
+                </span>
                 {game.debuted && <span className="ml-1 text-[11px] text-[#8fe3d4]">+{incomeToday}만원/일</span>}
               </p>
             </div>
@@ -1784,10 +2199,12 @@ ${rewardText}`, ok: result.score >= 50 });
               candidateSpot={{ x: candidateDistrict.x, z: candidateDistrict.z }}
               performing={performing}
               choreo={choreoForAlbum(alb)}
-              fame={game.fame}
+              fame={teamFandom(game)}
+              building={game.building}
               paused={paused}
               objective={objective}
               timePhase={timePhase}
+              night={night}
               weather={weather}
               interiorEquipped={game.interiorEquipped}
               accessory={game.equippedAccessory}
@@ -1856,16 +2273,16 @@ ${rewardText}`, ok: result.score >= 50 });
               {ZONES.map((z) => (
                 <span key={z.id} aria-hidden className="absolute h-1.5 w-1.5 rounded-full"
                   style={{
-                    left: `${((z.x + 34) / 68) * 100}%`, top: `${((z.z + 17) / 47) * 100}%`,
+                    left: `${((z.x + 50) / 100) * 100}%`, top: `${((z.z + 17) / 49) * 100}%`,
                     background: z.color, transform: "translate(-50%,-50%)",
                   }} />
               ))}
               {game.candidate && (
                 <span aria-hidden className="absolute h-2.5 w-2.5 animate-ping rounded-full bg-[#ffd166]"
-                  style={{ left: `${((candidateDistrict.x + 34) / 68) * 100}%`, top: `${((candidateDistrict.z + 17) / 47) * 100}%`, transform: "translate(-50%,-50%)" }} />
+                  style={{ left: `${((candidateDistrict.x + 50) / 100) * 100}%`, top: `${((candidateDistrict.z + 17) / 49) * 100}%`, transform: "translate(-50%,-50%)" }} />
               )}
               <span aria-hidden className="absolute h-2.5 w-2.5 rounded-full border-2 border-white bg-[#ff5a76] shadow"
-                style={{ left: `${((playerPos.x + 34) / 68) * 100}%`, top: `${((playerPos.z + 17) / 47) * 100}%`, transform: "translate(-50%,-50%)" }} />
+                style={{ left: `${((playerPos.x + 50) / 100) * 100}%`, top: `${((playerPos.z + 17) / 49) * 100}%`, transform: "translate(-50%,-50%)" }} />
               <span className="absolute bottom-0.5 left-1.5 text-[9px] font-bold text-white/85">월드맵</span>
             </button>
           )}
@@ -1877,7 +2294,7 @@ ${rewardText}`, ok: result.score >= 50 });
                 onClick={() => { sound(sfx.pop); setMenuOpen(!menuOpen); }}
                 className="relative flex items-center gap-1 rounded-full bg-[#2b2430]/88 px-3 py-2 text-[12px] font-bold text-white shadow backdrop-blur-sm active:scale-95">
                 {menuOpen ? <X size={16} aria-hidden /> : <Menu size={16} aria-hidden />} 메뉴
-                {(nextChapter || claimableQuest || claimableGoal) && !menuOpen && <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-[#ffd166]" aria-hidden />}
+                {(nextChapter || claimableQuest || claimableGoal || game.offers.length > 0) && !menuOpen && <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-[#ffd166]" aria-hidden />}
               </button>
               <button type="button" aria-label={`길거리 후보 탐색, ${candidateDistrict.label} ${candidateDistrict.cost}만원`}
                 onClick={() => { setMenuOpen(false); scout(); }}
@@ -1900,6 +2317,7 @@ ${rewardText}`, ok: result.score >= 50 });
                     { key: "goals" as const, label: claimableGoal ? "목표!" : "목표", icon: Target, hot: !!claimableGoal },
                     { key: "decorate" as const, label: "꾸미기", icon: Palette, hot: false },
                     { key: "fun" as const, label: "즐길거리", icon: PartyPopper, hot: false },
+                    { key: "offers" as const, label: game.offers.length > 0 ? `섭외 ${game.offers.length}!` : "섭외", icon: Megaphone, hot: game.offers.length > 0 },
                   ]).map(({ key, label, icon: Icon, hot }) => (
                     <button key={key} type="button" aria-label={`${label} 열기`}
                       onClick={() => { sound(sfx.pop); setMenuOpen(false); setPanel(key); }}
@@ -2010,11 +2428,14 @@ ${rewardText}`, ok: result.score >= 50 });
                   {panel === "map" && (
                     <MapPanel game={game} playerPos={playerPos} timePhase={timePhase} weather={weather}
                       onZone={goZone}
-                      onTime={setTimePhase} onWeather={setWeather} />
+                      onTime={setPhaseManually} onWeather={setWeather} />
+                  )}
+                  {panel === "offers" && (
+                    <OffersPanel game={game} onAccept={acceptOffer} onDecline={declineOffer} onManualPromo={manualPromo} />
                   )}
                   {panel === "company" && (
                     <CompanyPanel game={game} onStaff={buyStaff} onFacility={buyFacility}
-                      onOutfit={buyOutfit} onStrategy={setStrategy} />
+                      onOutfit={buyOutfit} onStrategy={setStrategy} onMoveBuilding={moveBuilding} />
                   )}
                   {panel === "collection" && (
                     <CollectionPanel game={game} missions={missions} endingProgress={endingProgress}
@@ -2195,7 +2616,7 @@ ${rewardText}`, ok: result.score >= 50 });
                 <button type="button" onClick={() => {
                     setNpcTalk(null);
                     if (game.debuted) {
-                      setGame({ ...game, fandom: clamp(game.fandom + 2, 0, 3000) });
+                      setGame({ ...game, ...withFandomGain(game, 2) });
                       showToast("팬과 인사했어요. 팬덤 +2");
                     } else showToast("좋은 정보 고마워요!");
                   }}
@@ -2386,8 +2807,11 @@ function DeskPanel({ game, nextBillTotal, onNextDay }: {
       <div className="mt-3 rounded-3xl bg-[#2b2430] p-3.5 text-white">
         <h3 className="flex items-center gap-1.5 font-display text-[15px]"><ReceiptText size={16} className="text-[#ffd166]" aria-hidden /> 경영 규칙</h3>
         <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[12.5px] leading-relaxed text-white/85">
+          <li>현재 거점 <b>{buildingOf(game).name}</b> (월 임대료 {buildingOf(game).rent}만원). 돈 벌어 회사 메뉴에서 더 큰 건물로 이사할 수 있어요.</li>
           <li>매월(30일) 임대료·공과금·스태프 월급·시설 유지비 + 멤버당 생활비 {LIVING_PER_MEMBER}만원 자동 납부. 자산 마이너스면 게임오버.</li>
+          <li>연습생 때는 능력치가 확 오르고 수익·팬덤이 없어요. 데뷔하면 개인 팬덤지수(합산=팀 팬덤)가 쌓이고 CF 섭외가 들어오지만 능력치 상승은 미미해져요.</li>
           <li>연습은 능력치 상승 + 피로 누적, 휴식은 피로 회복. 피로 80 이상 효과 반감, 100이면 강제 휴식.</li>
+          <li>밤이 되면 멤버들은 숙소로 돌아가 자고, 아침이 되면 하루가 지나 스케줄 효과·수익·납부 카운트다운이 처리돼요. 하루 넘기기 버튼도 같은 방식으로 처리돼요.</li>
           <li>나이는 6개월마다 +1세. {DECLINE_AGE}세부터 매력·춤이 점진 하락하니 어린 연습생을 길게 키우는 전략도 유효해요.</li>
           <li>데뷔 후 앨범 점수·홍보·팬덤에 따라 인지도와 수익이 오르내려요. 라이벌 네온벨(인지도 {Math.floor(game.rivalFame)})과 경쟁해요.</li>
           <li>사업 방향: {STRATEGIES.find((x) => x.id === game.strategy)?.label} · 팬덤 {Math.floor(game.fandom)}({fandomLevel(game.fandom)}) · 시너지 {synergyList(game.members).length}개</li>
@@ -2416,7 +2840,10 @@ function SchedulePanel({ game, onSchedule, onCounsel }: {
   return (
     <div>
       <p className="mb-2.5 rounded-2xl bg-[#f3efff] px-3 py-2 text-[12.5px] font-bold text-[#5b4a8a]">
-        스케줄을 바꾸면 멤버가 실제로 그 장소로 걸어가서 행동해요. 춤연습은 연습실에서 안무 8종({DANCE_PATTERNS.join(" · ")})을 순환하며 추고, 휴식은 사무실 소파에서 쉬어요. 남자·여자 멤버를 섞어 혼성 그룹도 만들 수 있어요.
+        {game.debuted
+          ? "데뷔 후에는 연습으로 능력치가 미미하게만 올라요(연습생 때의 약 1/7). 대신 홍보 스케줄로 개인 팬덤지수가 오르고, 합산이 팀 팬덤지수가 돼요."
+          : "연습생 때는 연습으로 능력치가 확 올라요. 수익과 팬덤은 없으니, 데뷔 전에 충분히 키워두는 게 공략이에요. 홍보는 인지도만 조금 올려요."}
+        {" "}스케줄을 바꾸면 멤버가 실제로 그 장소로 걸어가서 행동하고, 밤에는 숙소에서 자요.
       </p>
       <div className="mb-2.5 rounded-2xl bg-[#fff0f4] px-3 py-2 text-[12.5px] text-[#a63a55]">
         <b>멤버 시너지 {synergies.length}개</b> — 연습 효과와 앨범 점수에 보너스가 붙어요.
@@ -2439,6 +2866,11 @@ function SchedulePanel({ game, onSchedule, onCounsel }: {
                   <span className="rounded-full px-2 py-0.5 text-[11px] font-bold text-white" style={{ background: RANK_META[potentialRank(m.potential)].color }}>{potentialLabel(m.potential)}</span>
                 </div>
                 <p className="mt-0.5 text-[12px] text-[#8a7a88]">{m.personality} · 관심사 {m.interest}</p>
+                <p className="mt-0.5 text-[12px] font-bold text-[#e5484d]">
+                  {game.debuted
+                    ? `개인 팬덤지수 ${Math.floor(m.fandom)} · ${memberTitle(m.fandom)} Lv.${fandomLv(m.fandom)}`
+                    : "연습생 · 팬덤지수는 데뷔 후부터"}
+                </p>
                 {m.age >= DECLINE_AGE && (
                   <p className="mt-0.5 flex items-center gap-1 text-[11px] font-bold text-[#e5484d]">
                     <TrendingDown size={12} aria-hidden /> 나이 하락 구간 — 6개월마다 매력·춤 감소
@@ -2519,7 +2951,9 @@ function StagePanel({ game, alb, incomeToday, debutReady, albumCooldown, groupDr
       </div>
       <p className="mt-2 text-center text-[13px] font-bold text-[#5c4a58]">
         멤버 평균 능력치 {avgStat(game.members).toFixed(1)} · 인지도 {Math.floor(game.fame)}
-        {game.debuted && ` · 일일 수익 ${fmtMoney(incomeToday)}`}
+        {game.debuted
+          ? ` · 팀 팬덤 ${Math.floor(teamFandom(game))} Lv.${fandomLv(teamFandom(game))} · 일일 수익 ${fmtMoney(incomeToday)}`
+          : " · 연습생 기간 (수익·팬덤 없음)"}
       </p>
       <button type="button" onClick={onTogglePerformance} disabled={game.members.length === 0}
         aria-label={performing ? "공연 종료" : "군무 공연 보기"}
@@ -2556,7 +2990,10 @@ function StagePanel({ game, alb, incomeToday, debutReady, albumCooldown, groupDr
             className="mt-3 w-full rounded-full bg-gradient-to-r from-[#ff5a76] to-[#ff9e6b] py-3 font-display text-[17px] text-white shadow-[0_6px_18px_rgba(255,90,118,0.45)] active:scale-95 disabled:opacity-45">
             데뷔 쇼케이스 열기 ({DEBUT_COST}만원)
           </button>
-          <p className="mt-2 text-center text-[12px] text-[#8a7a88]">연습으로 능력치를 올리고, 거리에서 멤버를 영입하세요.</p>
+          <p className="mt-2 rounded-2xl bg-[#fff0f4] px-3 py-2 text-center text-[12.5px] leading-relaxed font-bold text-[#a63a55]">
+            데뷔하면 개인 팬덤지수가 쌓이고 CF 섭외와 수익이 시작돼요. 대신 연습 능력치 상승이 미미해지니,
+            데뷔 전에 연습생 때 확 키워두는 게 공략이에요. (현재 평균 {avgStat(game.members).toFixed(1)})
+          </p>
         </div>
       )}
 
@@ -2969,13 +3406,13 @@ function MapPanel({ game, playerPos, timePhase, weather, onZone, onTime, onWeath
         {ZONES.map((z) => (
           <button key={z.id} type="button" onClick={() => onZone(z.id)} aria-label={`${z.label}로 이동`}
             className="absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center active:scale-90"
-            style={{ left: `${((z.x + 34) / 68) * 100}%`, top: `${((z.z + 17) / 47) * 100}%` }}>
+            style={{ left: `${((z.x + 50) / 100) * 100}%`, top: `${((z.z + 17) / 49) * 100}%` }}>
             <span className="h-3 w-3 rounded-full border-2 border-white shadow" style={{ background: z.color }} aria-hidden />
             <span className="mt-0.5 rounded-full bg-white/85 px-1.5 py-px text-[9.5px] font-bold whitespace-nowrap text-[#5c4a58]">{z.label.split(" · ")[0]}</span>
           </button>
         ))}
         <span aria-hidden className="absolute h-3.5 w-3.5 rounded-full border-[3px] border-white bg-[#ff5a76] shadow-lg"
-          style={{ left: `${((playerPos.x + 34) / 68) * 100}%`, top: `${((playerPos.z + 17) / 47) * 100}%`, transform: "translate(-50%,-50%)" }} />
+          style={{ left: `${((playerPos.x + 50) / 100) * 100}%`, top: `${((playerPos.z + 17) / 49) * 100}%`, transform: "translate(-50%,-50%)" }} />
       </div>
       <div className="mt-3 grid grid-cols-2 gap-1.5">
         {ZONES.map((z) => (
@@ -3010,24 +3447,141 @@ function MapPanel({ game, playerPos, timePhase, weather, onZone, onTime, onWeath
           </button>
         ))}
       </div>
-      <p className="mt-2 text-[12px] text-[#8a7a88]">현재 탐색 구역: {(DISTRICTS[game.district] ?? DISTRICTS.street!).label} · 시간은 실시간으로 흘러요.</p>
+      <p className="mt-2 text-[12px] text-[#8a7a88]">현재 탐색 구역: {(DISTRICTS[game.district] ?? DISTRICTS.street!).label} · 시간은 실시간으로 흘러요. 밤에는 멤버들이 숙소에서 자고, 아침이 되면 하루가 지나요.</p>
     </div>
   );
 }
 
-function CompanyPanel({ game, onStaff, onFacility, onOutfit, onStrategy }: {
+function OffersPanel({ game, onAccept, onDecline, onManualPromo }: {
+  game: GameState;
+  onAccept: (id: string) => void;
+  onDecline: (id: string) => void;
+  onManualPromo: () => void;
+}) {
+  const team = teamFandom(game);
+  const managerFee = game.debuted && game.staff.manager > 0
+    ? Math.round(game.staff.manager * (2 + team * 0.03)) : 0;
+  return (
+    <div>
+      <div className="rounded-3xl bg-gradient-to-br from-[#2b2430] to-[#4a2c4d] p-3.5 text-white shadow">
+        <p className="font-display text-[18px]">
+          {game.debuted ? `팀 팬덤지수 ${Math.floor(team)} · 팀 Lv.${fandomLv(team)}` : "아직 데뷔 전이에요"}
+        </p>
+        <p className="mt-1 text-[12.5px] leading-relaxed text-white/85">
+          {game.debuted
+            ? "개인 팬덤지수의 합산이 팀 팬덤지수예요. 개인 팬덤이 높을수록 CF·예능·화보 섭외가 자주, 비싸게 들어와요."
+            : "연습생 때는 팬덤지수와 섭외가 없어요. 연습으로 능력치를 확 키워 데뷔하면 그때부터 쌓여요."}
+        </p>
+        <div className="mt-2.5 flex flex-wrap gap-1.5">
+          {game.members.map((m) => (
+            <span key={m.id} className="rounded-full bg-white/15 px-2.5 py-1 text-[11.5px] font-bold">
+              {m.name} 팬덤 {Math.floor(m.fandom)} · {memberTitle(m.fandom)}{m.fandom > 0 ? ` Lv.${fandomLv(m.fandom)}` : ""}
+            </span>
+          ))}
+        </div>
+        <p className="mt-2.5 text-[12px] font-bold text-[#ffd166]">
+          매니저 {game.staff.manager > 0 ? `Lv.${game.staff.manager} · 공연/방송 자동 일정 출연료 +${managerFee}만원/일 · CF 단가 +${game.staff.manager * 20}%` : "없음 · 공연/방송 일정 보너스 0, 대표가 직접 챙겨야 해요"}
+          <br />
+          마케팅 실장 {game.staff.promo > 0 ? `Lv.${game.staff.promo} · 자동 홍보 팬덤 +${(game.staff.promo * 0.9).toFixed(1)}/일 · CF 섭외 확률 +${game.staff.promo * 35}%` : "없음 · 자동 홍보 0, 대표 직접 홍보만 가능해요"}
+        </p>
+      </div>
+
+      <button type="button" onClick={onManualPromo} disabled={game.lastManualPromoDay === game.day}
+        aria-label="대표 직접 홍보하기"
+        className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#3b82f6] to-[#7c5cff] py-3 font-display text-[16px] text-white shadow active:scale-95 disabled:opacity-45">
+        <Megaphone size={18} aria-hidden />
+        {game.lastManualPromoDay === game.day ? "오늘 대표 홍보 완료" : game.debuted ? "대표 동행 홍보하기 (하루 1회)" : "대표가 연습생 데리고 홍보하기 (하루 1회)"}
+      </button>
+
+      <h3 className="mt-4 mb-1.5 font-display text-[15px]">대기 중인 섭외 오퍼 {game.offers.length}건</h3>
+      {game.offers.length === 0 ? (
+        <p className="rounded-2xl bg-white px-3.5 py-4 text-center text-[13px] font-bold text-[#8a7a88] shadow-sm">
+          {game.debuted
+            ? "아직 섭외가 없어요. 개인 팬덤 12 이상부터 오퍼가 들어오기 시작해요. 홍보 스케줄과 앨범으로 팬덤을 키우세요."
+            : "데뷔하면 개인 팬덤에 따라 CF·예능 섭외가 들어와요."}
+        </p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {game.offers.map((o) => {
+            const member = game.members.find((m) => m.id === o.memberId);
+            return (
+              <article key={o.id} className="rounded-3xl bg-white p-3.5 shadow-[0_4px_16px_rgba(214,164,140,0.35)]">
+                <div className="flex items-center gap-3">
+                  {member && <PersonAvatar look={member.look} size={52} />}
+                  <div className="min-w-0 flex-1">
+                    <p className="font-display text-[16px] leading-tight">{o.memberName} · {o.kind}</p>
+                    <p className="text-[12px] font-bold text-[#8a7a88]">{o.brand} · {o.expiresDay - game.day}일 안에 결정하세요</p>
+                    <p className="mt-0.5 text-[12.5px] font-bold text-[#e5484d]">
+                      보수 {o.reward}만원 · 개인 팬덤 +{o.fandomGain} · 인지도 +{o.fameGain} · 피로 +{o.fatigue}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-2.5 flex gap-1.5">
+                  <button type="button" onClick={() => onAccept(o.id)}
+                    aria-label={`${o.memberName} ${o.kind} 섭외 수락, 보수 ${o.reward}만원`}
+                    className="flex-1 rounded-full bg-gradient-to-r from-[#ff5a76] to-[#ff9e6b] py-2.5 font-display text-[15px] text-white active:scale-95">
+                    수락하기
+                  </button>
+                  <button type="button" onClick={() => onDecline(o.id)}
+                    aria-label={`${o.memberName} ${o.kind} 섭외 거절`}
+                    className="rounded-full bg-[#fdf1e7] px-4 py-2.5 text-[13px] font-bold text-[#8a7a88] active:scale-95">
+                    거절
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CompanyPanel({ game, onStaff, onFacility, onOutfit, onStrategy, onMoveBuilding }: {
   game: GameState;
   onStaff: (key: "trainer" | "manager" | "promo") => void;
   onFacility: (key: "practice" | "studio" | "dorm") => void;
   onOutfit: (id: string) => void;
   onStrategy: (id: string) => void;
+  onMoveBuilding: () => void;
 }) {
   const mb = monthlyBill(game);
+  const building = buildingOf(game);
+  const nextBuilding = BUILDINGS[game.building + 1];
   return (
     <div>
       <p className="mb-2.5 rounded-2xl bg-[#f3efff] px-3 py-2 text-[12.5px] font-bold text-[#5b4a8a]">
         자산 {fmtMoney(game.money)} · 다음 월 납부 {fmtMoney(mb.total)} (임대·인건비 {fmtMoney(mb.rent)} + 생활비 {fmtMoney(mb.living)})
       </p>
+      <h3 className="mb-1.5 font-display text-[15px]">회사 건물 · 이사</h3>
+      <div className="rounded-3xl bg-gradient-to-br from-[#2b2430] to-[#4a2c4d] p-3.5 text-white shadow">
+        <div className="flex items-center gap-1.5" aria-label={`건물 단계 ${game.building + 1}/${BUILDINGS.length}`}>
+          {BUILDINGS.map((b, i) => (
+            <span key={b.name} className={`flex-1 rounded-full py-1 text-center text-[10.5px] font-bold ${i === game.building ? "bg-[#ffd166] text-[#7a4d00]" : i < game.building ? "bg-white/35 text-white" : "bg-white/12 text-white/60"}`}>
+              {b.name}
+            </span>
+          ))}
+        </div>
+        <p className="mt-2.5 font-display text-[19px]">현재 거점: {building.name}</p>
+        <p className="text-[12.5px] leading-relaxed text-white/85">
+          {building.desc} 월 임대료 {building.rent}만원 · 연습 효율 ×{building.practiceMult} · 섭외 조건 ×{building.offerMult}
+        </p>
+        {nextBuilding ? (
+          <button type="button" onClick={onMoveBuilding} disabled={game.money < nextBuilding.moveCost}
+            aria-label={`${nextBuilding.name}으로 이사하기, 비용 ${nextBuilding.moveCost}만원`}
+            className="mt-3 w-full rounded-full bg-gradient-to-r from-[#ff5a76] to-[#ff9e6b] py-3 font-display text-[16px] text-white shadow active:scale-95 disabled:opacity-45">
+            {nextBuilding.name}(으)로 이사하기 · {fmtMoney(nextBuilding.moveCost)}
+          </button>
+        ) : (
+          <p className="mt-3 rounded-full bg-white/15 py-2.5 text-center text-[13px] font-bold">대형 사옥 달성! 더 큰 건물은 없어요</p>
+        )}
+        {nextBuilding && (
+          <p className="mt-1.5 text-center text-[11.5px] text-white/70">
+            이사 후 월 임대료 {nextBuilding.rent}만원 · 연습 효율 ×{nextBuilding.practiceMult} · 섭외 조건 ×{nextBuilding.offerMult}
+            {game.money < nextBuilding.moveCost && ` · ${fmtMoney(nextBuilding.moveCost - game.money)} 더 모아야 해요`}
+          </p>
+        )}
+      </div>
       <h3 className="mb-1.5 font-display text-[15px]">사업 방향 (자유 전환)</h3>
       <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="사업 방향">
         {STRATEGIES.map((st) => (
@@ -3039,7 +3593,8 @@ function CompanyPanel({ game, onStaff, onFacility, onOutfit, onStrategy }: {
           </button>
         ))}
       </div>
-      <h3 className="mt-4 mb-1.5 font-display text-[15px]">스태프 고용</h3>
+      <h3 className="mt-4 mb-1.5 font-display text-[15px]">스태프 섭외</h3>
+      <p className="mb-1.5 text-[12px] font-bold text-[#8a7a88]">스태프가 없으면 대표가 직접 아이돌을 데리고 홍보해야 해요. 섭외하면 자동화·보너스가 붙고 월급이 경영 비용에 반영돼요.</p>
       <div className="flex flex-col gap-1.5">
         {STAFF_DEFS.map((def) => {
           const level = game.staff[def.key];
@@ -3051,9 +3606,9 @@ function CompanyPanel({ game, onStaff, onFacility, onOutfit, onStrategy }: {
                 <p className="text-[11.5px] text-[#8a7a88]">{def.desc} · 월급 {def.salary}만원/레벨</p>
               </div>
               <button type="button" disabled={level >= 3} onClick={() => onStaff(def.key)}
-                aria-label={`${def.label} ${level >= 3 ? "최고 레벨" : `레벨업 ${cost}만원`}`}
+                aria-label={`${def.label} ${level >= 3 ? "최고 레벨" : level === 0 ? `섭외하기 ${cost}만원` : `레벨업 ${cost}만원`}`}
                 className="shrink-0 rounded-full bg-[#7c5cff] px-3.5 py-2 text-[13px] font-bold text-white active:scale-95 disabled:opacity-45">
-                {level >= 3 ? "MAX" : `${cost}만원`}
+                {level >= 3 ? "MAX" : level === 0 ? `섭외 ${cost}만원` : `${cost}만원`}
               </button>
             </div>
           );

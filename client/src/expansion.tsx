@@ -17,6 +17,8 @@ export const ZONES: Zone[] = [
   { id: "venue", label: "공연장", x: 26, z: 21, desc: "리듬 댄스와 대형 콘서트", color: "#e5484d" },
   { id: "gangnam", label: "강남 거리", x: 16, z: 4.6, desc: "희귀 후보가 있지만 탐색비가 비싸요", color: "#b97a0a" },
   { id: "park", label: "한강공원 · 포토존", x: -27, z: -12.5, desc: "벚꽃 포토존과 축제 배너가 있는 공원", color: "#ff9eb5" },
+  { id: "daehakro", label: "대학로", x: -43, z: 8, desc: "연극·버스킹의 거리, 표현력 좋은 후보", color: "#f97316" },
+  { id: "seongsu", label: "성수동", x: 43, z: 8, desc: "팝업스토어와 카페거리, 브랜드 감각 후보", color: "#0ea5e9" },
 ];
 
 export interface District { id: string; label: string; cost: number; rareBoost: number; ageMin: number; ageMax: number; x: number; z: number; desc: string }
@@ -26,6 +28,8 @@ export const DISTRICTS: Record<string, District> = {
   school: { id: "school", label: "학교 앞", cost: 8, rareBoost: 0.02, ageMin: 14, ageMax: 19, x: -11, z: 20.5, desc: "어린 연습생이 많아요" },
   gangnam: { id: "gangnam", label: "강남 거리", cost: 28, rareBoost: 0.14, ageMin: 18, ageMax: 28, x: 16, z: 4.6, desc: "희귀 후보 확률 대폭 상승" },
   broadcast: { id: "broadcast", label: "방송국 앞", cost: 20, rareBoost: 0.09, ageMin: 17, ageMax: 27, x: 13, z: 20.5, desc: "방송 지망생이 모여요" },
+  daehakro: { id: "daehakro", label: "대학로", cost: 16, rareBoost: 0.07, ageMin: 16, ageMax: 27, x: -43, z: 8, desc: "연극·버스킹으로 다져진 표현력" },
+  seongsu: { id: "seongsu", label: "성수동", cost: 22, rareBoost: 0.1, ageMin: 18, ageMax: 28, x: 43, z: 8, desc: "브랜드·패션 감각이 뛰어나요" },
 };
 
 // ---------- 의상 ----------
@@ -45,9 +49,9 @@ export const OUTFITS: Outfit[] = [
 
 // ---------- 스태프 / 시설 ----------
 export const STAFF_DEFS = [
-  { key: "trainer", label: "트레이너", desc: "연습 효과 +12%/레벨", baseCost: 150, salary: 18 },
-  { key: "manager", label: "매니저", desc: "피로 감소 + 월 비용 할인", baseCost: 130, salary: 15 },
-  { key: "promo", label: "홍보팀", desc: "인지도·팬덤 성장 가속", baseCost: 140, salary: 16 },
+  { key: "trainer", label: "트레이너", desc: "연습 효과 +12%/레벨, 데뷔 후 미미한 상승을 보완", baseCost: 150, salary: 18 },
+  { key: "manager", label: "매니저", desc: "공연·방송 일정 자동 관리(출연료 보너스), CF 단가 +20%/레벨, 피로 감소", baseCost: 130, salary: 15 },
+  { key: "promo", label: "마케팅 실장", desc: "홍보 자동화·팬덤 성장 가속, CF 섭외 확률 +35%/레벨", baseCost: 140, salary: 16 },
 ] as const;
 export const FACILITY_DEFS = [
   { key: "practice", label: "연습실 확장", desc: "춤 연습 효과 상승", baseCost: 180 },
@@ -71,9 +75,9 @@ export interface StoryChapter {
 }
 export const STORY: StoryChapter[] = [
   {
-    id: "ch1", title: "1장 · 작은 사무실의 꿈", unlockText: "게임 시작",
+    id: "ch1", title: "1장 · 반지하의 꿈", unlockText: "게임 시작",
     lines: [
-      { speaker: "대표님", text: "임대료 걱정에 잠 못 드는 밤. 그래도 이 작은 사무실에서 시작하는 거야." },
+      { speaker: "대표님", text: "반지하 연습실, 곰팡이 냄새와 꿈 냄새가 같이 나네. 그래도 여기서 시작하는 거야. 언젠가 큰 빌딩으로 이사 가자." },
       { speaker: "서연", text: "대표님, 저희 정말 데뷔할 수 있을까요? 연습실 거울 앞에서 매일 다짐해요." },
       { speaker: "대표님", text: "할 수 있어. 거리에서 멤버를 모으고, 매일 연습하면 돼. 순서는 네가 정하는 거야." },
     ],

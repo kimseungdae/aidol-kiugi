@@ -30,10 +30,12 @@ const memberSchema = candidateSchema.extend({
   schedule: z.enum(["vocal", "dance", "charm", "rest", "promo"]),
   joinedDay: z.number().int().min(1),
   loyalty: z.number().min(0).max(100).optional(),
+  // 본격 개편 (v6) — 개인 팬덤지수(레벨), 데뷔 전에는 0
+  fandom: z.number().min(0).max(100000).optional(),
 });
 
 const stateSchema = z.object({
-  version: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
+  version: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6)]),
   money: z.number().min(-1e7).max(1e9),
   day: z.number().int().min(1).max(100000),
   fame: z.number().min(0).max(100000),
@@ -151,6 +153,16 @@ const stateSchema = z.object({
   photocards: z.record(z.string().max(40), z.number().int().min(0).max(10000)).optional(),
   goods: z.record(z.string().max(40), z.number().int().min(0).max(10000)).optional(),
   festivalClaimed: z.array(z.string().max(20)).max(200).optional(),
+  // 본격 개편 (v6) — 건물 단계/섭외 오퍼/대표 직접 홍보, 구 세이브 마이그레이션 위해 optional
+  building: z.number().int().min(0).max(3).optional(),
+  offers: z.array(z.object({
+    id: z.string().max(60), memberId: z.string().max(60), memberName: z.string().max(12),
+    kind: z.string().max(20), brand: z.string().max(30),
+    reward: z.number().min(0).max(100000), fameGain: z.number().min(0).max(1000),
+    fandomGain: z.number().min(0).max(1000), fatigue: z.number().min(0).max(100),
+    createdDay: z.number().int().min(1), expiresDay: z.number().int().min(1),
+  })).max(12).optional(),
+  lastManualPromoDay: z.number().int().min(0).max(100000).optional(),
 });
 
 export const Actions = {

@@ -18,10 +18,12 @@ interface WorldProps {
   candidateSpot: { x: number; z: number };
   performing: boolean;
   choreo: number[]; // 컨셉별 안무 패턴 순서 (DANCE_PATTERNS 인덱스)
-  fame: number; // 인지도 — 공연 관객 수와 환호 강도를 결정한다
+  fame: number; // 팀 팬덤지수 — 공연 관객 수와 환호 강도를 결정한다
+  building: number; // 회사 건물 단계 0 반지하 ~ 3 대형 사옥 (본사 타워 성장)
   paused: boolean;
   objective: string | null;
   timePhase: number; // 0=자정 0.3=아침 0.5=낮 0.75=노을
+  night: boolean; // 밤이면 멤버는 숙소 침대에서 자고 NPC는 집으로 들어간다
   weather: "sunny" | "cloudy" | "rain" | "snow";
   interiorEquipped: string[];
   accessory: string;
@@ -44,11 +46,13 @@ export const ZONE_SPOTS: Record<string, { x: number; z: number; label: string }>
   broadcast: { x: 13, z: 20.5, label: "방송국 · 오디션" },
   venue: { x: 26, z: 21, label: "공연장 · 리듬 댄스" },
   gangnam: { x: 16, z: 4.6, label: "강남 거리 탐색" },
+  daehakro: { x: -43, z: 8, label: "대학로 거리 탐색" },
+  seongsu: { x: 43, z: 8, label: "성수동 거리 탐색" },
 };
 
 // ---------- helpers ----------
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-// 인지도 → 무대 앞 관객 수. 무명일 땐 몇 명, 인지도 400쯤이면 관객석이 가득 찬다(최대 55명).
+// 팀 팬덤지수 → 무대 앞 관객 수. 무명일 땐 몇 명, 팬덤 400쯤이면 관객석이 가득 찬다(최대 55명).
 export const AUDIENCE_MAX = 55;
 export const audienceCountForFame = (fame: number) =>
   clamp(Math.round(4 + Math.pow(Math.max(0, fame), 0.62) * 1.55), 4, AUDIENCE_MAX);
@@ -196,7 +200,7 @@ function signPlane(text: string, w: number, h: number, bg: string, fg = "#ffffff
 }
 
 // ---------- character rig (귀여운 2등신, 둥글둥글) ----------
-type Activity = "idle" | "walk" | "dance" | "vocal" | "charm" | "rest" | "promo" | "talk" | "celebrate";
+type Activity = "idle" | "walk" | "dance" | "vocal" | "charm" | "rest" | "promo" | "talk" | "celebrate" | "sleep";
 interface Rig {
   root: THREE.Group;
   body: THREE.Group;
@@ -719,6 +723,18 @@ function activityPose(activity: Activity, t: number, phase: number, choreo?: num
       p.squash = 1 + breath * 0.015;
       break;
     }
+    case "sleep": {
+      // 침대에 누운 자세: 몸통을 뒤로 눕히고(bx≈-90°) 배 위에 손을 모은 채 숨쉬기
+      const breath = Math.sin(t * 1.15 + phase);
+      p.bx = -1.48;
+      p.by = 0.03 + breath * 0.012;
+      p.hz = 0.16 + Math.sin(t * 0.5 + phase) * 0.05; // 고개 살짝 기울임
+      p.hx = 0.08;
+      p.slx = -0.55; p.srx = -0.55; p.slz = -0.34; p.srz = 0.34; p.el = -1.05; p.er = -1.05;
+      p.llx = 0.04; p.lrx = -0.03; p.llz = -0.07; p.lrz = 0.07;
+      p.squash = 1 + breath * 0.02;
+      break;
+    }
     case "promo": {
       const wave = Math.sin(t * 7 + phase);
       p.by = Math.abs(Math.sin(t * BEAT * Math.PI + phase)) * 0.11;
@@ -780,12 +796,25 @@ const DESK_POS = { x: 16, z: -11.6 };
 const MIRROR_POS = { x: -13.7, z: -13.6 };
 const STAGE_POS = { x: 0, z: -6.4 };
 
-function memberSpot(m: WorldMember, idxAmong: number, total: number, performing: boolean, order: number): Spot {
+// 숙소 침대 6자리 (최대 멤버 수): 서쪽 벽 3개는 머리 서쪽, 동쪽 벽 3개는 머리 동쪽.
+// root는 발 위치, 누우면 머리가 face 방향 반대로 약 1.56만큼 간다.
+const SLEEP_SPOTS: Spot[] = [
+  { x: 23.65, z: -3.9, y: 0.62, face: Math.PI / 2, activity: "sleep" },
+  { x: 27.35, z: -3.9, y: 0.62, face: -Math.PI / 2, activity: "sleep" },
+  { x: 23.65, z: -2.2, y: 0.62, face: Math.PI / 2, activity: "sleep" },
+  { x: 27.35, z: -2.2, y: 0.62, face: -Math.PI / 2, activity: "sleep" },
+  { x: 23.65, z: -0.5, y: 0.62, face: Math.PI / 2, activity: "sleep" },
+  { x: 27.35, z: -0.5, y: 0.62, face: -Math.PI / 2, activity: "sleep" },
+];
+
+function memberSpot(m: WorldMember, idxAmong: number, total: number, performing: boolean, order: number, night: boolean): Spot {
   if (performing) {
+    // 공연 중에는 밤이어도 무대를 마친 뒤 숙소로 간다
     const spread = (order - (total - 1) / 2) * 2.0;
     const front = order === Math.floor(total / 2);
     return { x: spread, z: front ? -10.6 : -12.1, y: 0.45, face: 0, activity: "dance" };
   }
+  if (night) return SLEEP_SPOTS[order % SLEEP_SPOTS.length]!;
   switch (m.schedule) {
     case "dance": return { x: -17.8 + idxAmong * 2.1, z: -10.2, y: 0, face: 0, activity: "dance" };
     case "vocal": return { x: -18.6 + idxAmong * 1.9, z: -13.2, y: 0, face: 0, activity: "vocal" };
@@ -861,6 +890,7 @@ export function World3D(props: WorldProps) {
     const world = new THREE.Group();
     scene.add(world);
     const animated: { obj: THREE.Object3D; fn: (t: number) => void }[] = [];
+    let dormLight: THREE.PointLight | null = null; // 밤 숙소 취침 조명
 
     // ---- 건물 가림 반투명화 ----
     // 카메라와 캐릭터(플레이어/멤버/후보/NPC) 사이에 낀 건물·벽만 부드럽게 반투명해져
@@ -892,8 +922,8 @@ export function World3D(props: WorldProps) {
       g.strokeRect(0, 0, 256, 256); g.beginPath(); g.moveTo(128, 0); g.lineTo(128, 256); g.moveTo(0, 128); g.lineTo(256, 128); g.stroke();
     });
     tileTex.wrapS = tileTex.wrapT = THREE.RepeatWrapping;
-    tileTex.repeat.set(26, 20);
-    const ground = mesh(new THREE.PlaneGeometry(74, 54), new THREE.MeshStandardMaterial({ map: tileTex, roughness: 0.9 }), 0, 0, 6, false, true);
+    tileTex.repeat.set(38, 22);
+    const ground = mesh(new THREE.PlaneGeometry(106, 62), new THREE.MeshStandardMaterial({ map: tileTex, roughness: 0.9 }), 0, 0, 7, false, true);
     ground.rotation.x = -Math.PI / 2;
     world.add(ground);
     const floorPlane = (w: number, d: number, x: number, z: number, y: number, material: THREE.Material) => {
@@ -914,10 +944,10 @@ export function World3D(props: WorldProps) {
     woodTex.repeat.set(4, 3);
     floorPlane(13.5, 10.5, -13.75, -10.25, 0.02, new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.75 })); // 연습실
     floorPlane(13.5, 10.5, 13.75, -10.25, 0.02, mat("#bfe3d8", 0.95)); // 사무실 카펫
-    floorPlane(70, 3.4, 0, 4.6, 0.03, mat("#e8d8c8", 0.95)); // 인도
-    floorPlane(70, 6, 0, 9.3, 0.025, mat("#5c5a6e", 0.95)); // 도로
-    floorPlane(70, 3.4, 0, 14.2, 0.03, mat("#e8d8c8", 0.95)); // 건너편 인도
-    for (let i = -14; i <= 14; i++) { // 차선
+    floorPlane(102, 3.4, 0, 4.6, 0.03, mat("#e8d8c8", 0.95)); // 인도
+    floorPlane(102, 6, 0, 9.3, 0.025, mat("#5c5a6e", 0.95)); // 도로
+    floorPlane(102, 3.4, 0, 14.2, 0.03, mat("#e8d8c8", 0.95)); // 건너편 인도
+    for (let i = -21; i <= 21; i++) { // 차선
       if (Math.abs(i) < 2) continue;
       floorPlane(1.4, 0.22, i * 2.3, 9.3, 0.04, mat("#ffd166", 0.8));
     }
@@ -964,10 +994,7 @@ export function World3D(props: WorldProps) {
     sign1.position.set(-11.5, 2.75, -4.72);
     world.add(sign1);
     registerOccluder([sign1], { x1: -13.3, z1: -4.85, x2: -9.7, z2: -4.6, y1: 2.25, y2: 3.25 });
-    const sign2 = signPlane("사무실", 3.6, 1.0, "#2bb3a3");
-    sign2.position.set(11.5, 2.75, -4.72);
-    world.add(sign2);
-    registerOccluder([sign2], { x1: 9.7, z1: -4.85, x2: 13.3, z2: -4.6, y1: 2.25, y2: 3.25 });
+    // 사무실 간판은 건물 단계별로 토글된다 (아래 buildingGroups 구간)
     // 창문
     const windowPane = (x: number, z: number, ry: number) => {
       const p = mesh(new THREE.PlaneGeometry(2.2, 1.5),
@@ -1350,7 +1377,7 @@ export function World3D(props: WorldProps) {
       registerOccluder([b, face], { x1: x - 1.7, z1: z - 2.3, x2: x + 1.7, z2: z + 2.3, y1: 0, y2: 6.4 });
     }
     // ---- 확장 구역: 녹음실/숙소/홍대/학교/카페·상점/방송국/공연장 ----
-    floorPlane(70, 3.2, 0, 16.6, 0.028, mat("#d8cbb8", 0.95)); // 남쪽 대로 인도
+    floorPlane(102, 3.2, 0, 16.6, 0.028, mat("#d8cbb8", 0.95)); // 남쪽 대로 인도
     floorPlane(4.4, 12, 0, 23.5, 0.026, mat("#e8d8c8", 0.95)); // 중앙 산책로
     floorPlane(16, 10, -24, 23, 0.024, mat("#f2d7e0", 0.95)); // 홍대 광장
     floorPlane(13, 10, -11, 23, 0.024, mat("#d8ecd8", 0.95)); // 학교 운동장
@@ -1402,19 +1429,29 @@ export function World3D(props: WorldProps) {
       dormSign.position.set(25.5, 2.72, 0.82);
       world.add(dormSign);
       registerOccluder([dormSign], { x1: 23.6, z1: 0.7, x2: 27.4, z2: 0.95, y1: 2.22, y2: 3.22 });
-      for (const bx of [22.9, 28.1]) {
-        addBox(world, box(1.9, 0.45, 3.1, "#ffffff", bx, 0.28, -3.1, 0.85), true);
-        world.add(box(1.9, 0.22, 1.9, bx < 25 ? "#ffb8c5" : "#b8e3ff", bx, 0.58, -2.55, 0.9));
-        world.add(box(1.3, 0.24, 0.7, "#ffffff", bx, 0.62, -4.15, 0.9));
-        world.add(box(1.9, 0.95, 0.18, "#c98a5a", bx, 0.6, -4.62, 0.8));
+      // 침대 6개 (멤버 전원 취침): 서쪽 벽 3개 + 동쪽 벽 3개, 가운데 복도로 출입
+      const blanketColors = ["#ffb8c5", "#b8e3ff", "#ffe3a3", "#c9f2d8", "#e3d4ff", "#ffd9c4"];
+      let bedIdx = 0;
+      for (const side of [-1, 1]) {
+        for (const bz of [-3.9, -2.2, -0.5]) {
+          const bx = side < 0 ? 22.6 : 28.4;
+          addBox(world, box(2.7, 0.42, 1.45, "#ffffff", bx, 0.26, bz, 0.85), true); // 프레임
+          world.add(box(2.55, 0.18, 1.32, "#fff8ef", bx, 0.5, bz, 0.9)); // 매트리스
+          const blanketX = side < 0 ? 23.15 : 27.85;
+          world.add(box(1.6, 0.16, 1.36, blanketColors[bedIdx % blanketColors.length]!, blanketX, 0.6, bz, 0.9)); // 이불
+          const pillowX = side < 0 ? 21.78 : 29.22;
+          world.add(box(0.62, 0.2, 0.95, "#ffffff", pillowX, 0.62, bz, 0.9)); // 베개
+          const headX = side < 0 ? 21.32 : 29.68;
+          world.add(box(0.16, 0.95, 1.45, "#c98a5a", headX, 0.55, bz, 0.8)); // 헤드보드
+          bedIdx += 1;
+        }
       }
-      addBox(world, box(2.2, 0.14, 1.3, "#a9714b", 25.5, 0.78, -2.6, 0.7), true);
-      world.add(cyl(0.09, 0.09, 0.78, "#8a5a3b", 24.6, 0.39, -2.6, 0.7));
-      world.add(cyl(0.09, 0.09, 0.78, "#8a5a3b", 26.4, 0.39, -2.6, 0.7));
-      addBox(world, box(3.4, 0.5, 1.2, "#8fe3d4", 25.5, 0.3, -0.55, 0.9), true);
-      addBox(world, box(0.7, 2.4, 2.6, "#c98a5a", 29.5, 1.2, -1.2, 0.75), true);
+      addBox(world, box(2.0, 2.3, 0.55, "#c98a5a", 25.5, 1.15, -4.45, 0.75), true); // 옷장 (북쪽 벽)
+      dormLight = new THREE.PointLight("#ffd9a0", 0, 13, 1.6);
+      dormLight.position.set(25.5, 2.7, -2.2);
+      world.add(dormLight);
       const lampDecor = new THREE.Group();
-      lampDecor.position.set(24.1, 0, -4.35);
+      lampDecor.position.set(24.35, 0, -4.4);
       lampDecor.add(cyl(0.05, 0.07, 1.45, "#8a5a3b", 0, 0.72, 0, 0.6));
       const shade = mesh(new THREE.ConeGeometry(0.42, 0.55, 20), mat("#ffd166", 0.6, 0.55), 0, 1.62, 0, false);
       lampDecor.add(shade);
@@ -1424,10 +1461,10 @@ export function World3D(props: WorldProps) {
       rug.scale.set(1.25, 0.85, 1);
       rug.visible = false; world.add(rug); decorObjects.dorm_rug = rug;
       const dormPoster = signPlane("우리 숙소 ★", 3.0, 1.35, "#3b82f6", "#ffffff", 56);
-      dormPoster.position.set(25.5, 2.0, -4.72);
+      dormPoster.position.set(22.6, 2.0, -4.72);
       dormPoster.visible = false; world.add(dormPoster); decorObjects.dorm_poster = dormPoster;
       const dormPlant = new THREE.Group();
-      dormPlant.position.set(21.85, 0, -0.15);
+      dormPlant.position.set(24.15, 0, 0.05);
       dormPlant.add(cyl(0.34, 0.42, 0.55, "#c96f4a", 0, 0.28, 0, 0.8));
       dormPlant.add(ball(0.55, "#5b8c5a", 0, 0.95, 0, 0.85));
       dormPlant.add(ball(0.38, "#8fd8a8", 0.35, 0.78, 0.15, 0.85));
@@ -1513,6 +1550,80 @@ export function World3D(props: WorldProps) {
     tree(-31, -4, "#8fd8a8"); tree(31, -4, "#ffb8c5"); tree(-22, 13.8, "#ffb8c5"); tree(22, 13.8, "#8fd8a8");
     lamp(-24, 17.8); lamp(-11, 17.8); lamp(1, 17.8); lamp(13, 17.8); lamp(26, 17.8);
     lamp(-28, 3.4); lamp(28, 3.4);
+
+    // ---- 맵 확장: 대학로(서쪽) · 성수동(동쪽) ----
+    floorPlane(15, 11, -43, 8.5, 0.024, mat("#e6dcff", 0.95)); // 대학로 광장
+    floorPlane(15, 11, 43, 8.5, 0.024, mat("#ffe3c8", 0.95)); // 성수동 광장
+    districtBuilding(-46.5, 15.5, 7, 5.2, 4.6, "#ede9fe", "연극 소극장", "#7c5cff");
+    districtBuilding(-39.5, 15.5, 6, 4.4, 4.6, "#fff1e0", "대학로 카페", "#f59e0b");
+    districtBuilding(39.5, 15.5, 6, 4.8, 4.6, "#e0f2fe", "성수 편집숍", "#0ea5e9");
+    districtBuilding(46.5, 15.5, 7, 5.6, 4.6, "#ffe4ef", "팝업스토어", "#ec4899");
+    for (const [ax, txt, bg] of [[-43, "대학로", "#7c5cff"], [43, "성수동", "#f97316"]] as [number, string, string][]) {
+      for (const gx of [ax - 3.4, ax + 3.4]) world.add(cyl(0.16, 0.16, 3.8, bg, gx, 1.9, 3.2, 0.5));
+      const arch = signPlane(txt, 5.6, 0.9, "#2b2430", "#ffd166", 54);
+      arch.position.set(ax, 3.95, 3.2);
+      world.add(arch);
+      registerOccluder([arch], { x1: ax - 2.8, z1: 3.0, x2: ax + 2.8, z2: 3.4, y1: 3.5, y2: 4.4 });
+    }
+    tree(-49, 5, "#ffb8c5"); tree(-37.5, 5, "#8fd8a8", 0.95); tree(-49, 11, "#8fd8a8");
+    tree(49, 5, "#8fd8a8"); tree(37.5, 5, "#ffb8c5", 0.95); tree(49, 11, "#ffb8c5");
+    lamp(-43, 11.5); lamp(43, 11.5); lamp(-37, 17.8); lamp(37, 17.8);
+
+    // ---- 본사 건물 단계: 반지하 간판 → 작은 사무실 → 중형 빌딩 → 대형 사옥 ----
+    // 연습실/사무실 뒤 북쪽에 타워가 단계별로 자란다. 이사하면 실제로 건물이 커진다.
+    const buildingGroups: THREE.Group[] = [];
+    const officeSigns: THREE.Mesh[] = [];
+    {
+      const tower = (h: number, w: number, color: string, sign: string, signBg: string) => {
+        const g = new THREE.Group();
+        const body = box(w, h, 5, color, 0, h / 2, -19.6, 0.85);
+        body.castShadow = false;
+        g.add(body);
+        const roof = box(w + 0.6, 0.4, 5.6, signBg, 0, h + 0.2, -19.6, 0.8);
+        roof.castShadow = false;
+        g.add(roof);
+        const sp = signPlane(sign, Math.min(w - 1, 9), 1.25, signBg, "#ffffff", 52);
+        sp.position.set(0, h - 0.95, -17.02);
+        g.add(sp);
+        for (let r = 0; r < Math.floor((h - 2.2) / 1.8); r++) {
+          for (let c = 0; c < Math.floor(w / 1.9); c++) {
+            const win = mesh(new THREE.PlaneGeometry(1.15, 1.0),
+              new THREE.MeshStandardMaterial({ color: "#bfe8ff", roughness: 0.2, emissive: "#ffd98a", emissiveIntensity: 0.4 }),
+              -w / 2 + 1.25 + c * 1.9, 1.9 + r * 1.8, -17.06, false);
+            g.add(win);
+          }
+        }
+        g.visible = false;
+        world.add(g);
+        buildingGroups.push(g);
+        return g;
+      };
+      // 0 반지하: 건물 없이 지하 입구 간판과 계단만
+      const basement = new THREE.Group();
+      const bSign = signPlane("반지하 연습실", 4.6, 1.0, "#5c4a58", "#ffd166", 52);
+      bSign.position.set(0, 1.7, -17.4);
+      basement.add(bSign);
+      basement.add(cyl(0.08, 0.08, 1.7, "#3b4a6b", -2.1, 0.85, -17.4, 0.5));
+      basement.add(cyl(0.08, 0.08, 1.7, "#3b4a6b", 2.1, 0.85, -17.4, 0.5));
+      for (let i = 0; i < 4; i++) {
+        basement.add(box(3.2 - i * 0.3, 0.16, 0.55, "#9a8a9a", 0, 0.08 + i * 0.02, -18.3 - i * 0.5, 0.9));
+      }
+      basement.visible = false;
+      world.add(basement);
+      buildingGroups.push(basement);
+      tower(6.2, 13, "#e8f4ee", "작은 사무실", "#2bb3a3"); // 1
+      tower(11.5, 16, "#e3e9fb", "중형 빌딩", "#6366f1"); // 2
+      tower(17.5, 19, "#2e3a5c", "대형 사옥 ★", "#ff5a76"); // 3
+      // 사무실 간판도 단계별로 바뀐다
+      for (const [txt, bg] of [["반지하 사무실", "#5c4a58"], ["사무실", "#2bb3a3"], ["기획사 본사", "#6366f1"], ["대형 사옥", "#ff5a76"]] as [string, string][]) {
+        const sp = signPlane(txt, 3.6, 1.0, bg);
+        sp.position.set(11.5, 2.75, -4.72);
+        sp.visible = false;
+        world.add(sp);
+        registerOccluder([sp], { x1: 9.7, z1: -4.85, x2: 13.3, z2: -4.6, y1: 2.25, y2: 3.25 });
+        officeSigns.push(sp);
+      }
+    }
 
 
     // ---- 한강공원 · 포토존 · 축제 배너 (신규 구역) ----
@@ -1707,6 +1818,7 @@ export function World3D(props: WorldProps) {
     const memberRigs = new Map<string, Rig>();
     const memberLookKeys = new Map<string, string>();
     const memberAgents = new Map<string, AgentPath>();
+    const memberActivities = new Map<string, Activity>(); // 파티클(Zzz 등) 판정용 현재 행동
     let candidateRig: Rig | null = null;
     let candidateKey = "";
     // NPC_DEFS 순서와 맞춤: 민준·도윤·태양·준호·강민·서준은 남자 외형
@@ -1726,7 +1838,7 @@ export function World3D(props: WorldProps) {
     // NPC 생활 패턴: 구역 웨이포인트를 오가며 가끔 멈춰 말풍선
     const npcRoutes: { x: number; z: number }[][] = [
       [{ x: -2, z: 20.8 }, { x: 2.5, z: 20.8 }, { x: 1, z: 18.6 }],
-      [{ x: -27, z: 20.5 }, { x: -21, z: 20.5 }, { x: -24, z: 18.8 }],
+      [{ x: -45.5, z: 8.5 }, { x: -40.5, z: 8.5 }, { x: -43, z: 5.2 }], // 하늘 대학로
       [{ x: 10, z: 20.5 }, { x: 16, z: 20.5 }, { x: 13, z: 18.8 }],
       [{ x: -8, z: 4.6 }, { x: 8, z: 4.6 }, { x: 0, z: 1.6 }],
       [{ x: -15, z: -2.5 }, { x: -8, z: -2.5 }, { x: -11.5, z: 1.2 }],
@@ -1735,7 +1847,21 @@ export function World3D(props: WorldProps) {
       [{ x: -14, z: 20.5 }, { x: -8, z: 20.5 }, { x: -11, z: 18.8 }],
       [{ x: 23, z: 20.5 }, { x: 29, z: 20.5 }, { x: 26, z: 18.8 }],
       [{ x: -27, z: -6.6 }, { x: -24.5, z: -10.5 }, { x: -29.5, z: -10.8 }],
-      [{ x: -2, z: 18.6 }, { x: 4, z: 20.8 }, { x: -24, z: 18.8 }],
+      [{ x: 40.5, z: 8.5 }, { x: 45.5, z: 8.5 }, { x: 43, z: 5.2 }], // 라희 성수동
+    ];
+    // NPC 밤 귀가처: 각자 일터/집 건물 문 앞까지 걸어가 들어가고 아침에 다시 나온다
+    const npcHomes: { x: number; z: number }[] = [
+      { x: -2.5, z: 23.9 },   // 민준 카페
+      { x: -46.5, z: 12.9 },  // 하늘 대학로 소극장
+      { x: 13, z: 23.9 },     // 도윤 방송국
+      { x: 4.8, z: 23.9 },    // 지아 의상 상점
+      { x: -17.8, z: 16.9 },  // 태양 댄스학원
+      { x: 24.6, z: 20.8 },   // 수민 공연장
+      { x: -25.5, z: 1.15 },  // 준호 녹음실(회사 경비)
+      { x: -11, z: 23.9 },    // 예나 학교
+      { x: 14.6, z: 23.9 },   // 강민 방송국
+      { x: -4.1, z: 23.9 },   // 서준 카페
+      { x: 46.5, z: 12.9 },   // 라희 성수 팝업스토어
     ];
     const npcs = NPC_DEFS.map((def, i) => {
       const look = npcLooks[i % npcLooks.length]!;
@@ -1752,6 +1878,8 @@ export function World3D(props: WorldProps) {
         rig, def, bubble, route, wp: 1, wait: Math.random() * 3,
         speed: 1.5 + (i % 4) * 0.28, bubbleTimer: 4 + i * 2.7, talking: 0,
         agent: null as AgentPath | null,
+        home: npcHomes[i % npcHomes.length]!,
+        homeT: 0, // 0=밖, 1=집 안 (밤에 문으로 들어가 사라지는 연출)
       };
     });
 
@@ -1881,7 +2009,7 @@ export function World3D(props: WorldProps) {
       raycaster.setFromCamera(ndc, camera);
       const hit = new THREE.Vector3();
       if (raycaster.ray.intersectPlane(groundPlane, hit)) {
-        tapTarget = { x: clamp(hit.x, -33.5, 33.5), z: clamp(hit.z, -15.2, 29.5) };
+        tapTarget = { x: clamp(hit.x, -49.2, 49.2), z: clamp(hit.z, -15.2, 31.2) };
         tapMarker.position.set(tapTarget.x, 0.07, tapTarget.z);
         tapMarker.visible = true;
       }
@@ -1902,8 +2030,8 @@ export function World3D(props: WorldProps) {
     ro.observe(container);
 
     const collide = (pos: THREE.Vector3, radius: number) => {
-      pos.x = clamp(pos.x, -33.8, 33.8);
-      pos.z = clamp(pos.z, -15.1, 29.8);
+      pos.x = clamp(pos.x, -49.4, 49.4);
+      pos.z = clamp(pos.z, -15.1, 31.4);
       for (const c of colliders) {
         const nx = clamp(pos.x, c.x1, c.x2);
         const nz = clamp(pos.z, c.z1, c.z2);
@@ -1938,7 +2066,7 @@ export function World3D(props: WorldProps) {
       x > -6.2 && x < 6.2 && z > -15.5 && z < -7.9 ? 0.45 : 0;
 
     // ---- 길찾기: 충돌체 기반 그리드 A* (NPC/멤버가 벽·건물·오브젝트에 걸리지 않게) ----
-    const NAV = { x0: -34, z0: -16, cell: 0.5, w: 137, h: 93, radius: 0.42 };
+    const NAV = { x0: -50, z0: -16, cell: 0.5, w: 201, h: 97, radius: 0.42 };
     const pointBlocked = (x: number, z: number, r = NAV.radius) =>
       colliders.some((c) => x > c.x1 - r && x < c.x2 + r && z > c.z1 - r && z < c.z2 + r) ||
       circles.some((c) => Math.hypot(x - c.x, z - c.z) < c.r + r);
@@ -2158,9 +2286,11 @@ export function World3D(props: WorldProps) {
 
         // ---- 꾸미기 적용 (인테리어/무대/축제 색) ----
         {
-          const decorKey = `${pr.interiorEquipped.join(",")}|${pr.stageEquipped.light}|${pr.stageEquipped.bg}|${pr.festivalColor}`;
+          const decorKey = `${pr.interiorEquipped.join(",")}|${pr.stageEquipped.light}|${pr.stageEquipped.bg}|${pr.festivalColor}|${pr.building}`;
           if (decorKey !== lastDecorKey) {
             lastDecorKey = decorKey;
+            buildingGroups.forEach((g, i) => { g.visible = i === pr.building; });
+            officeSigns.forEach((sp, i) => { sp.visible = i === pr.building; });
             const equipped = new Set(pr.interiorEquipped);
             for (const [id, obj] of Object.entries(decorObjects)) obj.visible = equipped.has(id);
             const wallpaper: Record<string, [string, string]> = {
@@ -2196,7 +2326,7 @@ export function World3D(props: WorldProps) {
           const idxAmong = scheduleCounts.get(m.schedule) ?? 0;
           scheduleCounts.set(m.schedule, idxAmong + 1);
           let rig = memberRigs.get(m.id);
-          const spot = memberSpot(m, idxAmong, pr.members.length, pr.performing, order);
+          const spot = memberSpot(m, idxAmong, pr.members.length, pr.performing, order, pr.night);
           const lookKey = `${m.look.hair}|${m.look.outfit}|${m.look.style}|${m.look.skin}|${genderOf(m.look)}`;
           if (rig && memberLookKeys.get(m.id) !== lookKey) {
             const oldPos = rig.root.position.clone();
@@ -2237,11 +2367,17 @@ export function World3D(props: WorldProps) {
               rig.facing = dampAngle(rig.facing, Math.atan2(steer.mx, steer.mz), 10, dt);
             } else {
               rig.facing = dampAngle(rig.facing, spot.face, 6, dt);
+              if (spot.activity === "sleep") {
+                // 침대 옆 복도까지 왔으면 침대 위로 올라가 눕는다 (충돌 무시 블렌드)
+                pos.x = damp(pos.x, spot.x, 3.2, dt);
+                pos.z = damp(pos.z, spot.z, 3.2, dt);
+              }
             }
           } else {
             rig.facing = dampAngle(rig.facing, spot.face, 6, dt);
           }
-          pos.y = damp(pos.y, finalDist > 0.18 ? groundY(pos.x, pos.z) : spot.y, 8, dt);
+          memberActivities.set(m.id, activity);
+          pos.y = damp(pos.y, activity === "sleep" ? spot.y : finalDist > 0.18 ? groundY(pos.x, pos.z) : spot.y, 8, dt);
           const { pose, spin } = activityPose(activity, t, pr.performing && activity === "dance" ? 0 : rig.phase, pr.choreo);
           applyPose(rig, pose, dt);
           rig.root.rotation.y = rig.facing + spin;
@@ -2252,6 +2388,7 @@ export function World3D(props: WorldProps) {
           const spawnScale = clamp((now - rig.spawnAt) / 380, 0, 1);
           rig.root.scale.setScalar((0.6 + 0.4 * (1 - Math.pow(1 - spawnScale, 3))) * rig.scaleMul);
           blink(rig, t);
+          if (activity === "sleep") for (const eye of rig.eyes) eye.scale.y = 0.12; // 자는 동안 눈 감기
         });
         for (const [id, rig] of memberRigs) {
           if (!seen.has(id)) {
@@ -2259,6 +2396,7 @@ export function World3D(props: WorldProps) {
             memberRigs.delete(id);
             memberAgents.delete(id);
             memberLookKeys.delete(id);
+            memberActivities.delete(id);
           }
         }
         initialMemberSync = false;
@@ -2289,11 +2427,47 @@ export function World3D(props: WorldProps) {
           blink(candidateRig, t);
         }
 
-        // ---- 행인 NPC 생활 패턴 ----
+        // ---- 행인 NPC 생활 패턴 (밤에는 각자 집/일터로 들어가고 아침에 나온다) ----
         for (const npc of npcs) {
           const pos = npc.rig.root.position;
-          const target = npc.route[npc.wp % npc.route.length]!;
           let activity: Activity = "walk";
+          if (pr.night) {
+            npc.talking = 0;
+            npc.bubble.visible = false;
+            if (npc.homeT < 1) {
+              npc.agent ??= makeAgent();
+              const steer = steerAgent(npc.agent, pos, npc.home.x, npc.home.z, npc.speed * 1.3, dt, "home");
+              if (steer.arrived) {
+                // 문 앞에서 집 안으로 들어간다 (줄어들며 사라짐)
+                npc.homeT = Math.min(1, npc.homeT + dt * 2.4);
+                activity = "idle";
+              } else {
+                npc.rig.facing = dampAngle(npc.rig.facing, Math.atan2(steer.mx, steer.mz), 8, dt);
+              }
+            } else {
+              activity = "idle";
+            }
+            npc.rig.root.visible = npc.homeT < 0.98;
+            npc.rig.root.scale.setScalar(0.96 * (1 - npc.homeT * 0.92));
+            const { pose } = activityPose(activity, t, npc.rig.phase);
+            applyPose(npc.rig, pose, dt);
+            npc.rig.root.rotation.y = npc.rig.facing;
+            continue;
+          }
+          if (npc.homeT > 0) {
+            // 아침: 집에서 나와 생활 패턴 재개
+            npc.homeT = Math.max(0, npc.homeT - dt * 2.4);
+            npc.rig.root.visible = true;
+            npc.rig.root.scale.setScalar(0.96 * (1 - npc.homeT * 0.92));
+            if (npc.homeT === 0) npc.wait = 0.4;
+            const { pose } = activityPose("idle", t, npc.rig.phase);
+            applyPose(npc.rig, pose, dt);
+            npc.rig.root.rotation.y = npc.rig.facing;
+            continue;
+          }
+          npc.rig.root.visible = true;
+          npc.rig.root.scale.setScalar(0.96);
+          const target = npc.route[npc.wp % npc.route.length]!;
           if (npc.wait > 0) {
             npc.wait -= dt;
             activity = npc.talking > 0 ? "talk" : "idle";
@@ -2485,6 +2659,7 @@ export function World3D(props: WorldProps) {
           targets.push({ id: `zone:${zid}`, label: spot.label, x: spot.x, z: spot.z, r: 3.6, bonus: 0.15 });
         }
         for (const npc of npcs) {
+          if (npc.homeT > 0.4) continue; // 밤에 집에 들어간 NPC와는 대화할 수 없다
           targets.push({
             id: `npc:${npc.def.name}`, label: `${npc.def.name}(${npc.def.role})와 대화`,
             x: npc.rig.root.position.x, z: npc.rig.root.position.z, r: 2.4, bonus: 0.55,
@@ -2493,7 +2668,11 @@ export function World3D(props: WorldProps) {
         if (!pr.performing) {
           for (const m of pr.members) {
             const rig = memberRigs.get(m.id);
-            if (rig) targets.push({ id: `member:${m.id}`, label: `${m.name}와 대화`, x: rig.root.position.x, z: rig.root.position.z, r: 2.3, bonus: 0.4 });
+            if (rig) targets.push({
+              id: `member:${m.id}`,
+              label: pr.night ? `${m.name} 자는 모습 보기` : `${m.name}와 대화`,
+              x: rig.root.position.x, z: rig.root.position.z, r: 2.3, bonus: 0.4,
+            });
           }
         }
         let best: Target | null = null;
@@ -2555,6 +2734,7 @@ export function World3D(props: WorldProps) {
           sun.target.updateMatrixWorld();
           sun.color.set(dusk > 0.35 ? "#ffab6b" : "#ffe3c2");
           hemi.intensity = 0.32 + daylight * 0.68;
+          if (dormLight) dormLight.intensity = night * 15; // 밤에는 숙소 불빛 아래서 잔다
           starMat.opacity = night * 0.95;
           moon.visible = night > 0.25;
           moon.position.x = player.root.position.x - 24;
@@ -2621,6 +2801,13 @@ export function World3D(props: WorldProps) {
                 : (Math.random() < 0.5 ? "star" : "heart");
               spawnParticle(kind, p.x, p.y + 2.1, p.z, fx === "fx_none" ? 0.55 : 0.95);
             }
+            else if (memberActivities.get(m.id) === "sleep") {
+              // 침대에서 자는 중: 머리 위로 Zzz가 떠오른다
+              const hx = p.x - Math.sin(rig.facing) * 1.45;
+              const hz = p.z - Math.cos(rig.facing) * 1.45;
+              if (Math.random() < 0.8) spawnParticle("zzz", hx, p.y + 0.95, hz, 0.1);
+            }
+            else if (pr.night) { /* 밤 귀가 중에는 연습 파티클 없음 */ }
             else if (m.schedule === "dance" && Math.random() < 0.75) spawnParticle(Math.random() < 0.5 ? "note" : "star", p.x, p.y + 2.05, p.z);
             else if (m.schedule === "vocal" && Math.random() < 0.8) spawnParticle("note", p.x + 0.3, p.y + 1.85, p.z + 0.3, 0.18);
             else if (m.schedule === "charm" && Math.random() < 0.6) spawnParticle("star", p.x, p.y + 2.0, p.z, 0.3);
@@ -2660,7 +2847,7 @@ export function World3D(props: WorldProps) {
           tmpV.set(0, 11.2 * camDist, 10.2 * camDist);
         } else {
           tmpV.set(
-            clamp(player.root.position.x * 0.92, -30, 30),
+            clamp(player.root.position.x * 0.92, -45, 45),
             11.4 * camDist,
             player.root.position.z + 12.2 * camDist,
           );
@@ -2689,7 +2876,7 @@ export function World3D(props: WorldProps) {
           };
           for (const rig of memberRigs.values()) addTarget(rig.root.position);
           if (candidateRig) addTarget(candidateRig.root.position);
-          for (const npc of npcs) addTarget(npc.rig.root.position);
+          for (const npc of npcs) if (npc.homeT <= 0.4) addTarget(npc.rig.root.position);
           for (const occ of occluders) {
             let desired = 1;
             for (const tg of targets) {
