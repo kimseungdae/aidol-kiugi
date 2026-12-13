@@ -801,13 +801,15 @@ const STAGE_POS = { x: 0, z: -6.4 };
 
 // 숙소 침대 6자리 (최대 멤버 수): 서쪽 벽 3개는 머리 서쪽, 동쪽 벽 3개는 머리 동쪽.
 // root는 발 위치, 누우면 머리가 face 방향 반대로 약 1.56만큼 간다.
+// 입구에서 가까운 침대부터 배정한다 (숙소 앞에 서면 자는 멤버가 바로 보이게).
+// y는 이불 윗면(0.68)보다 살짝 위라 누운 몸이 이불에 묻히지 않는다.
 const SLEEP_SPOTS: Spot[] = [
-  { x: 23.65, z: -3.9, y: 0.62, face: Math.PI / 2, activity: "sleep" },
-  { x: 27.35, z: -3.9, y: 0.62, face: -Math.PI / 2, activity: "sleep" },
-  { x: 23.65, z: -2.2, y: 0.62, face: Math.PI / 2, activity: "sleep" },
-  { x: 27.35, z: -2.2, y: 0.62, face: -Math.PI / 2, activity: "sleep" },
-  { x: 23.65, z: -0.5, y: 0.62, face: Math.PI / 2, activity: "sleep" },
-  { x: 27.35, z: -0.5, y: 0.62, face: -Math.PI / 2, activity: "sleep" },
+  { x: 23.65, z: -0.5, y: 0.78, face: Math.PI / 2, activity: "sleep" },
+  { x: 27.35, z: -0.5, y: 0.78, face: -Math.PI / 2, activity: "sleep" },
+  { x: 23.65, z: -2.2, y: 0.78, face: Math.PI / 2, activity: "sleep" },
+  { x: 27.35, z: -2.2, y: 0.78, face: -Math.PI / 2, activity: "sleep" },
+  { x: 23.65, z: -3.9, y: 0.78, face: Math.PI / 2, activity: "sleep" },
+  { x: 27.35, z: -3.9, y: 0.78, face: -Math.PI / 2, activity: "sleep" },
 ];
 
 function memberSpot(m: WorldMember, idxAmong: number, total: number, performing: boolean, order: number, night: boolean): Spot {
@@ -1008,6 +1010,9 @@ export function World3D(props: WorldProps) {
     };
     windowPane(-17, -15.38, 0); windowPane(-10.5, -15.38, 0);
     windowPane(10.5, -15.38, 0); windowPane(17, -15.38, 0);
+    // 창문·거울·보드도 벽과 함께 가림 반투명 대상 (벽만 비치고 창이 남는 케이스 방지)
+    registerOccluder(world.children.filter((o) => o instanceof THREE.Mesh && Math.abs(o.position.z + 15.38) < 0.01),
+      { x1: -20.7, z1: -15.8, x2: 20.7, z2: -15.1, y1: 0, y2: 3.1 });
 
     // ---- 연습실 내부: 거울, 스피커, 마이크 스탠드, 매트, 화장대 ----
     const mirrorTex = canvasTexture(512, 256, (g, w, h) => {
@@ -1027,7 +1032,9 @@ export function World3D(props: WorldProps) {
     const mirror = mesh(new THREE.PlaneGeometry(9.5, 2.3),
       new THREE.MeshStandardMaterial({ map: mirrorTex, roughness: 0.08, metalness: 0.55 }), -14.2, 1.55, -15.36, false);
     world.add(mirror);
-    world.add(box(9.9, 2.6, 0.12, "#8a7a88", -14.2, 1.55, -15.46, 0.5));
+    const mirrorFrame = box(9.9, 2.6, 0.12, "#8a7a88", -14.2, 1.55, -15.46, 0.5);
+    world.add(mirrorFrame);
+    registerOccluder([mirror, mirrorFrame], { x1: -19.15, z1: -15.6, x2: -9.25, z2: -15.2, y1: 0.25, y2: 2.85 });
     for (const sx of [-19.6, -7.9]) { // 스피커
       addBox(world, box(0.9, 1.7, 0.9, "#2b2430", sx, 0.85, -14.6, 0.6), true);
       const cone = cyl(0.3, 0.36, 0.12, "#ff5a76", sx, 1.15, -14.12, 0.5);
@@ -1112,6 +1119,7 @@ export function World3D(props: WorldProps) {
     const board = mesh(new THREE.PlaneGeometry(3.4, 2.25),
       new THREE.MeshStandardMaterial({ map: boardTex, roughness: 0.5 }), 9.6, 1.8, -15.36, false);
     world.add(board);
+    registerOccluder([board], { x1: 7.9, z1: -15.55, x2: 11.3, z2: -15.2, y1: 0.65, y2: 2.95 });
     // 책장
     addBox(world, box(0.7, 2.5, 4.4, "#a9714b", 20.15, 1.25, -12.4, 0.7), true);
     const bookColors = ["#ff5a76", "#7c5cff", "#2bb3a3", "#f59e0b", "#3b82f6", "#ec4899"];
@@ -1231,6 +1239,8 @@ export function World3D(props: WorldProps) {
     const stageSign = signPlane("★ DREAM STAGE ★", 6.4, 1.05, "#2b2430", "#ffd166", 52);
     stageSign.position.set(0, 5.15, -15.3);
     world.add(stageSign);
+    registerOccluder([curtain, ...Object.values(stageBackdrops), stageSign],
+      { x1: -6.4, z1: -15.8, x2: 6.4, z2: -15.1, y1: 0.4, y2: 5.7 });
     for (const sx of [-5.6, 5.6]) { // 무대 스피커 타워
       const tower = addBox(world, box(1.0, 2.2, 1.0, "#2b2430", sx, 1.55, -14.4, 0.6), true);
       registerOccluder([tower], { x1: sx - 0.5, z1: -14.9, x2: sx + 0.5, z2: -13.9, y1: 0.45, y2: 2.65 });
@@ -1301,10 +1311,13 @@ export function World3D(props: WorldProps) {
     tree(-19.5, 13.8, "#ffb8c5"); tree(19.5, 13.8, "#ffb8c5");
     tree(-4.5, -3.4, "#8fd8a8", 0.9); tree(4.5, -3.4, "#8fd8a8", 0.9);
     const lamp = (x: number, z: number) => {
-      world.add(cyl(0.07, 0.09, 3.1, "#3b4a6b", x, 1.55, z, 0.5));
+      const g = new THREE.Group();
+      g.add(cyl(0.07, 0.09, 3.1, "#3b4a6b", x, 1.55, z, 0.5));
       const bulb = ball(0.24, "#fff3c9", x, 3.25, z, 0.3);
       (bulb.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.9;
-      world.add(bulb);
+      g.add(bulb);
+      world.add(g);
+      registerOccluder([g], { x1: x - 0.28, z1: z - 0.28, x2: x + 0.28, z2: z + 0.28, y1: 0, y2: 3.5 });
       circles.push({ x, z, r: 0.3 });
     };
     lamp(-16, 3.4); lamp(-3.4, 3.4); lamp(3.4, 3.4); lamp(16, 3.4);
@@ -1685,6 +1698,7 @@ export function World3D(props: WorldProps) {
         g.visible = false;
         world.add(g);
         buildingGroups.push(g);
+        registerOccluder([g], { x1: -w / 2, z1: -22.4, x2: w / 2, z2: -16.9, y1: 0, y2: h + 0.45 });
         return g;
       };
       // 0 반지하: 건물 없이 지하 입구 간판과 계단만
@@ -1700,6 +1714,7 @@ export function World3D(props: WorldProps) {
       basement.visible = false;
       world.add(basement);
       buildingGroups.push(basement);
+      registerOccluder([basement], { x1: -2.4, z1: -20.2, x2: 2.4, z2: -17.1, y1: 0, y2: 2.25 });
       tower(6.2, 13, "#e8f4ee", "작은 사무실", "#2bb3a3"); // 1
       tower(11.5, 16, "#e3e9fb", "중형 빌딩", "#6366f1"); // 2
       tower(17.5, 19, "#2e3a5c", "대형 사옥 ★", "#ff5a76"); // 3
@@ -1780,9 +1795,11 @@ export function World3D(props: WorldProps) {
     const skyColors = ["#e8d8f2", "#d8e8f7", "#f7e3d3", "#e3f2e0", "#f9dce4"];
     for (let i = 0; i < 17; i++) {
       const hgt = 7 + ((i * 37) % 9);
-      const b = box(4.6, hgt, 3.5, skyColors[i % skyColors.length] ?? "#e8d8f2", -36 + i * 4.5, hgt / 2, -23 - (i % 3) * 2.5, 0.95);
+      const bx = -36 + i * 4.5, bz = -23 - (i % 3) * 2.5;
+      const b = box(4.6, hgt, 3.5, skyColors[i % skyColors.length] ?? "#e8d8f2", bx, hgt / 2, bz, 0.95);
       b.castShadow = false;
       world.add(b);
+      registerOccluder([b], { x1: bx - 2.3, z1: bz - 1.75, x2: bx + 2.3, z2: bz + 1.75, y1: 0, y2: hgt });
     }
     const clouds: THREE.Group[] = [];
     for (let i = 0; i < 6; i++) {
@@ -1989,8 +2006,8 @@ export function World3D(props: WorldProps) {
     for (let row = 0; row < 5; row++) {
       for (let col = 0; col < 11; col++) {
         seats.push({
-          x: (col - 5) * 1.08 + (row % 2 ? 0.34 : -0.1) + (((row * 11 + col) * 37) % 10 - 5) * 0.03,
-          z: -6.65 + row * 0.88 + (((row * 11 + col) * 53) % 10 - 5) * 0.025,
+          x: (col - 5) * 1.18 + (row % 2 ? 0.34 : -0.1) + (((row * 11 + col) * 37) % 10 - 5) * 0.03,
+          z: -6.65 + row * 0.98 + (((row * 11 + col) * 53) % 10 - 5) * 0.025,
         });
       }
     }
@@ -2296,10 +2313,49 @@ export function World3D(props: WorldProps) {
     interface AgentPath {
       destKey: string; path: { x: number; z: number }[]; idx: number;
       stuckTime: number; lastX: number; lastZ: number; repaths: number;
+      progressTime: number; bestDist: number;
     }
     const makeAgent = (): AgentPath => ({
       destKey: "", path: [], idx: 0, stuckTime: 0, lastX: 0, lastZ: 0, repaths: 0,
+      progressTime: 0, bestDist: Infinity,
     });
+    // 막힘 해소: 같은 경로 재계산은 같은 자리에서 다시 막힌다. 옆으로 비켜서는
+    // 우회 지점을 먼저 찍고 거기서 다시 경로를 잡는다 (광고판+가로등 뒤 장시간 정지 방지).
+    const sidestep = (agent: AgentPath, pos: THREE.Vector3, tx: number, tz: number) => {
+      agent.repaths += 1;
+      const toTarget = Math.atan2(tx - pos.x, tz - pos.z);
+      let best: { x: number; z: number } | null = null;
+      let bestScore = Infinity;
+      for (let k = 0; k < 12; k++) {
+        // 좌우 번갈아 시도해 한쪽 벽에 계속 붙는 경우를 피한다
+        const dir = (k % 2 === 0 ? 1 : -1) * (Math.PI / 2 + Math.floor(k / 2) * (Math.PI / 7));
+        const cand = { x: pos.x + Math.sin(toTarget + dir) * 1.45, z: pos.z + Math.cos(toTarget + dir) * 1.45 };
+        if (cand.x < -49.2 || cand.x > 49.2 || cand.z < -15.0 || cand.z > 31.2) continue;
+        if (pointBlocked(cand.x, cand.z)) continue;
+        if (!lineOfSight(pos.x, pos.z, cand.x, cand.z)) continue;
+        const score = Math.hypot(tx - cand.x, tz - cand.z) + (k % 2 === agent.repaths % 2 ? 0 : 0.6);
+        if (score < bestScore) { bestScore = score; best = cand; }
+      }
+      if (best) {
+        agent.path = [best, ...findPath(best.x, best.z, tx, tz)];
+        agent.idx = 0;
+      } else if (agent.repaths >= 3) {
+        const c = cellOf(pos.x, pos.z);
+        const free = nearestFreeCell(c.i, c.j);
+        const center = cellCenter(free.i, free.j);
+        pos.x = center.x;
+        pos.z = center.z;
+        agent.repaths = 0;
+        agent.path = findPath(pos.x, pos.z, tx, tz);
+        agent.idx = 0;
+      } else {
+        agent.path = findPath(pos.x, pos.z, tx, tz);
+        agent.idx = 0;
+      }
+      agent.stuckTime = 0;
+      agent.progressTime = 0;
+      agent.bestDist = Math.hypot(tx - pos.x, tz - pos.z);
+    };
     // 경로를 따라 이동. 막혀서 못 움직이면 재경로, 반복되면 가장 가까운 빈 칸으로 탈출.
     const steerAgent = (
       agent: AgentPath, pos: THREE.Vector3, tx: number, tz: number,
@@ -2311,6 +2367,8 @@ export function World3D(props: WorldProps) {
         agent.idx = 0;
         agent.stuckTime = 0;
         agent.repaths = 0;
+        agent.progressTime = 0;
+        agent.bestDist = Math.hypot(tx - pos.x, tz - pos.z);
         agent.lastX = pos.x;
         agent.lastZ = pos.z;
       }
@@ -2332,20 +2390,16 @@ export function World3D(props: WorldProps) {
       agent.lastZ = pos.z;
       if (moved < speed * dt * 0.25) agent.stuckTime += dt;
       else agent.stuckTime = Math.max(0, agent.stuckTime - dt * 2);
-      if (agent.stuckTime > 0.9) {
-        agent.stuckTime = 0;
-        agent.repaths += 1;
-        if (agent.repaths >= 3) {
-          // 탈출: 가장 가까운 빈 칸으로 살짝 옮기고 다시 경로 계산
-          const c = cellOf(pos.x, pos.z);
-          const free = nearestFreeCell(c.i, c.j);
-          const center = cellCenter(free.i, free.j);
-          pos.x = center.x;
-          pos.z = center.z;
-          agent.repaths = 0;
-        }
-        agent.path = findPath(pos.x, pos.z, tx, tz);
-        agent.idx = 0;
+      // 미끄러지며 움직여도 목적지에 가까워지지 않으면 막힌 것으로 본다
+      const distToTarget = Math.hypot(tx - pos.x, tz - pos.z);
+      if (distToTarget < agent.bestDist - 0.12) {
+        agent.bestDist = distToTarget;
+        agent.progressTime = 0;
+      } else {
+        agent.progressTime += dt;
+      }
+      if (agent.stuckTime > 0.9 || agent.progressTime > 1.5) {
+        sidestep(agent, pos, tx, tz);
       }
       return { arrived: false, mx: dx / dist, mz: dz / dist };
     };
@@ -2356,6 +2410,8 @@ export function World3D(props: WorldProps) {
     let promptId: string | null = null;
     let particleTimer = 0;
     let lastTeleportNonce = 0;
+    let wasPerforming = false;
+    let nightStartReal = 0; // 밤 시작 실제 시각 (저프레임에서도 취침이 늦어지지 않게)
     let posReportTimer = 0;
     let initialMemberSync = true;
     let lastDecorKey = "";
@@ -2420,6 +2476,12 @@ export function World3D(props: WorldProps) {
         }
 
         // ---- 멤버 리그 동기화 ----
+        // 공연이 시작되는 순간 멤버는 이미 무대에 서 있어야 한다 (빈 무대 구간 방지).
+        // 환영 공연처럼 패널이 닫히며 시작되는 경우도 같은 경로로 즉시 배치된다.
+        const perfJustStarted = pr.performing && !wasPerforming;
+        wasPerforming = pr.performing;
+        if (pr.night && !pr.performing) { if (!nightStartReal) nightStartReal = now; }
+        else nightStartReal = 0;
         const scheduleCounts = new Map<ScheduleKey, number>();
         const seen = new Set<string>();
         pr.members.forEach((m, order) => {
@@ -2457,10 +2519,21 @@ export function World3D(props: WorldProps) {
           const pos = rig.root.position;
           let agent = memberAgents.get(m.id);
           if (!agent) { agent = makeAgent(); memberAgents.set(m.id, agent); }
+          if (perfJustStarted) {
+            pos.set(spot.x, spot.y, spot.z);
+            rig.facing = spot.face;
+            agent.destKey = "";
+          } else if (pr.night && !pr.performing && nightStartReal > 0 && now - nightStartReal > 8000
+            && Math.hypot(spot.x - pos.x, spot.z - pos.z) > 0.18) {
+            // 밤 귀가가 길어져도 침대가 비어 있지 않게: 일정 시간 뒤에는 침대에 눕는다
+            pos.set(spot.x, spot.y, spot.z);
+            rig.facing = spot.face;
+            agent.destKey = "";
+          }
           const finalDist = Math.hypot(spot.x - pos.x, spot.z - pos.z);
           let activity: Activity = spot.activity;
           if (finalDist > 0.18) {
-            const speed = pr.performing ? 5.4 : 3.4;
+            const speed = pr.performing ? 5.4 : pr.night ? 5.0 : 3.4;
             const steer = steerAgent(agent, pos, spot.x, spot.z, speed, dt,
               `${spot.x.toFixed(2)},${spot.z.toFixed(2)}`);
             if (!steer.arrived) {
@@ -2469,9 +2542,11 @@ export function World3D(props: WorldProps) {
             } else {
               rig.facing = dampAngle(rig.facing, spot.face, 6, dt);
               if (spot.activity === "sleep") {
-                // 침대 옆 복도까지 왔으면 침대 위로 올라가 눕는다 (충돌 무시 블렌드)
+                // 침대 옆 복도까지 왔으면 침대 위로 올라가 눕는다 (충돌 무시 블렌드).
+                // 실제로 침대에 닿기 전에는 걷는 자세를 유지하고, 닿으면 취침+Zzz.
                 pos.x = damp(pos.x, spot.x, 3.2, dt);
                 pos.z = damp(pos.z, spot.z, 3.2, dt);
+                if (finalDist > 0.55) activity = "walk";
               }
             }
           } else {
@@ -2748,6 +2823,57 @@ export function World3D(props: WorldProps) {
           tapMarker.scale.setScalar(s);
         }
 
+        // ---- 캐릭터 겹침 분리: 최소 거리(약 0.84)를 유지하도록 서로 밀어낸다 ----
+        // 공연 포메이션/취침/후보/관객 좌석은 고정 장애물로 두고, 움직이는 쪽이 비켜선다.
+        {
+          interface Body { pos: THREE.Vector3; weight: number; radius: number; collideR: number }
+          const bodies: Body[] = [
+            { pos: player.root.position, weight: 1, radius: 0.44, collideR: 0.48 },
+          ];
+          for (const m of pr.members) {
+            const rig = memberRigs.get(m.id);
+            if (!rig) continue;
+            const fixed = pr.performing || memberActivities.get(m.id) === "sleep";
+            bodies.push({ pos: rig.root.position, weight: fixed ? 0 : 1, radius: 0.42, collideR: fixed ? 0 : 0.42 });
+          }
+          if (candidateRig) {
+            bodies.push({ pos: candidateRig.root.position, weight: 0, radius: 0.42, collideR: 0 });
+          }
+          for (const npc of npcs) {
+            if (npc.homeT > 0.4 || !npc.rig.root.visible) continue;
+            bodies.push({ pos: npc.rig.root.position, weight: npc.wait > 0 ? 0.35 : 1, radius: 0.42, collideR: 0.42 });
+          }
+          for (const fan of fans) {
+            if (!fan.root.visible) continue;
+            bodies.push({ pos: fan.root.position, weight: 0, radius: 0.4, collideR: 0 });
+          }
+          for (let i = 0; i < bodies.length; i++) {
+            for (let j = i + 1; j < bodies.length; j++) {
+              const a = bodies[i]!, b = bodies[j]!;
+              const totalWeight = a.weight + b.weight;
+              if (totalWeight === 0) continue;
+              const minDist = a.radius + b.radius;
+              let dx = b.pos.x - a.pos.x;
+              let dz = b.pos.z - a.pos.z;
+              let dist = Math.hypot(dx, dz);
+              if (dist >= minDist) continue;
+              if (dist < 0.001) {
+                const ang = (i * 7 + j * 13) % (Math.PI * 2);
+                dx = Math.sin(ang); dz = Math.cos(ang); dist = 1;
+              }
+              const push = minDist - Math.min(dist, minDist);
+              const ux = dx / dist, uz = dz / dist;
+              a.pos.x -= ux * push * (a.weight / totalWeight);
+              a.pos.z -= uz * push * (a.weight / totalWeight);
+              b.pos.x += ux * push * (b.weight / totalWeight);
+              b.pos.z += uz * push * (b.weight / totalWeight);
+            }
+          }
+          for (const body of bodies) {
+            if (body.collideR > 0 && body.weight > 0) collide(body.pos, body.collideR);
+          }
+        }
+
         // ---- 상호작용 감지 ----
         interface Target { id: string; label: string; x: number; z: number; r: number; bonus: number }
         const targets: Target[] = [];
@@ -2906,7 +3032,8 @@ export function World3D(props: WorldProps) {
               // 침대에서 자는 중: 머리 위로 Zzz가 떠오른다
               const hx = p.x - Math.sin(rig.facing) * 1.45;
               const hz = p.z - Math.cos(rig.facing) * 1.45;
-              if (Math.random() < 0.8) spawnParticle("zzz", hx, p.y + 0.95, hz, 0.1);
+              spawnParticle("zzz", hx, p.y + 0.95, hz, 0.1);
+              if (Math.random() < 0.6) spawnParticle("zzz", hx + 0.3, p.y + 1.25, hz, 0.08);
             }
             else if (pr.night) { /* 밤 귀가 중에는 연습 파티클 없음 */ }
             else if (m.schedule === "dance" && Math.random() < 0.75) spawnParticle(Math.random() < 0.5 ? "note" : "star", p.x, p.y + 2.05, p.z);
@@ -2975,16 +3102,29 @@ export function World3D(props: WorldProps) {
               targets.push({ x: pos.x, y: pos.y + 1.05, z: pos.z, opacity: 0.36 });
             }
           };
-          for (const rig of memberRigs.values()) addTarget(rig.root.position);
+          // 멤버/후보는 화면 가장자리 밖이어도 판정한다 (밤 숙소 벽 뒤 취침 등)
+          for (const rig of memberRigs.values()) {
+            const pos = rig.root.position;
+            targets.push({ x: pos.x, y: pos.y + 1.05, z: pos.z, opacity: 0.36 });
+          }
           if (candidateRig) addTarget(candidateRig.root.position);
           for (const npc of npcs) if (npc.homeT <= 0.4) addTarget(npc.rig.root.position);
           for (const occ of occluders) {
             let desired = 1;
+            // 옆/뒤 모서리에서도 가려지는 케이스(홍대 동쪽 건물 등)를 잡도록
+            // 박스를 조금 넓히고 캐릭터 발·몸·머리 세 지점을 모두 검사한다.
+            const expanded: OccluderBox = {
+              x1: occ.box.x1 - 0.55, z1: occ.box.z1 - 0.55,
+              x2: occ.box.x2 + 0.55, z2: occ.box.z2 + 0.55,
+              y1: occ.box.y1, y2: occ.box.y2 + 1.1,
+            };
             for (const tg of targets) {
               if (tg.opacity >= desired) continue;
               // 캐릭터가 건물 footprint 안에 있으면(실내) 그 건물은 가림으로 보지 않는다
               if (tg.x > occ.box.x1 && tg.x < occ.box.x2 && tg.z > occ.box.z1 && tg.z < occ.box.z2) continue;
-              if (segmentHitsBox(camPos.x, camPos.y, camPos.z, tg.x, tg.y, tg.z, occ.box)) {
+              const hit = [tg.y - 0.7, tg.y, tg.y + 0.8].some((yy) =>
+                segmentHitsBox(camPos.x, camPos.y, camPos.z, tg.x, yy, tg.z, expanded));
+              if (hit) {
                 desired = tg.opacity;
                 if (desired <= 0.2) break;
               }
