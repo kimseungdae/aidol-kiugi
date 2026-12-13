@@ -348,7 +348,7 @@ export function settleChart(input: {
   const reward = input.debuted ? rewards[rank - 1]! : { money: 0, fame: 0, fandom: 0 };
   return {
     week, day: input.day, rank, score: input.debuted ? breakdown.score : 0, entries,
-    rewardMoney: reward.money + Math.min(60, Math.round(input.fandom * 0.05)),
+    rewardMoney: reward.money + Math.round(Math.min(60, input.fandom * 0.05)),
     rewardFame: reward.fame, rewardFandom: reward.fandom,
     albumScore: breakdown.albumScore, promoDays: breakdown.promoDays,
     fandomGain: breakdown.fandomGain, fameGain: breakdown.fameGain,

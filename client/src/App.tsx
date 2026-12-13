@@ -33,6 +33,11 @@ tourPreview, tourRegionOf,
 type CfBillboard, type CfShootResult, type TalkShowResult,
 type TourChoice, type TourRecord, type TourRegionId,
 } from "./broadcast";
+import {
+IntroVideoScreen, loadIntroVideoPref, saveIntroVideoPref, shouldShowIntroVideo,
+type IntroVideoPref,
+} from "./IntroVideo";
+import { bgm, loadBgmOn, saveBgmOn, type BgmScene } from "./bgm";
 
 // ---------- types ----------
 type Schedule = "vocal" | "dance" | "charm" | "rest" | "promo";
@@ -49,6 +54,7 @@ interface Negotiation {
   history?: Hand[]; // 상대가 지금까지 낸 수
   lastPlayer?: Hand; lastOpponent?: Hand; lastResult?: RpsResult;
   streak?: number; // 연속 승리 수 (보너스)
+  hintLine?: string; // 상대의 힌트성 발언 (가끔 블러프/무의미한 말 섞임)
 }
 interface NegDuel {
   id: number; player: Hand; opponent: Hand; result: RpsResult; delta: number;
@@ -136,7 +142,7 @@ const buildingOf = (g: GameState) => BUILDINGS[clamp(g.building, 0, BUILDINGS.le
 // 그래서 데뷔 전에 충분히 키워두는 게 공략이다.
 const TRAINEE_PRACTICE_MULT = 1.6;
 const DEBUTED_PRACTICE_MULT = 0.22;
-const LIVING_PER_MEMBER = 20; // 밸런스 조정: 데뷔 전 장기 연습 파산 구간 완화
+const LIVING_PER_MEMBER = 20;
 const MAX_MEMBERS = 5;
 // 가위바위보 심리전 밸런스: 6턴 안에 영입 에너지 80.
 // 단서(표정·성격 경향·직전 패턴)를 읽으면 약 6할, 무작위면 약 2할 성공하는 난이도.
@@ -297,10 +303,9 @@ const teamFandom = (g: GameState) => g.members.reduce((sum, m) => sum + m.fandom
 const dailyIncome = (g: GameState) => {
   if (!g.debuted) return 0; // 연습생 때는 수익이 없다
   const alb = latestAlbum(g);
-  // 팬덤 보너스는 제곱근으로 완만하게 — 팬덤이 커질수록 수익이 지수적으로 불어나는 눈덩이를 막는다
-  const fandomBonus = Math.round(Math.sqrt(teamFandom(g)) * 1.2 * (g.strategy === "fandom" ? 1.5 : 1));
-  if (!alb) return 2 + fandomBonus;
-  return Math.round((g.fame * alb.score) / 420) + fandomBonus;
+  const fandomBonus = Math.sqrt(teamFandom(g)) * 1.2 * (g.strategy === "fandom" ? 1.5 : 1);
+  if (!alb) return Math.round(2 + fandomBonus);
+  return Math.round((g.fame * alb.score) / 420 + fandomBonus);
 };
 const monthlyBill = (g: GameState) => {
   const staffSalary = g.staff.trainer * 18 + g.staff.manager * 15 + g.staff.promo * 16;
@@ -513,6 +518,7 @@ function migrateState(raw: unknown): GameState {
         history: [], streak: 0, ...r.negotiation,
         nextThrow: migratedNextThrow,
         tellHand: r.negotiation.tellHand ?? (migratedNextThrow ? rollTellHand(migratedNextThrow) : undefined),
+        hintLine: r.negotiation.hintLine ?? (migratedNextThrow ? rollHintLine(candidate, migratedNextThrow, r.negotiation.lastResult) : undefined),
       }
     : null;
   return {
@@ -663,6 +669,48 @@ function patternHintOf(neg: Negotiation): string {
     return `방금 진 상대는 대표님의 지난 수(${handOf(neg.lastPlayer).emoji} ${handOf(neg.lastPlayer).label})를 이기는 수로 바꿀지도 몰라요.`;
   }
   return "비긴 상대는 다음 수를 바꿀 가능성이 있어요.";
+}
+
+// 힌트성 발언: 매 턴 상대가 한마디 한다. 다음 수를 은유로 흘리는 진실 발언 25%,
+// 다른 수를 암시하는 블러프 20%, 성격/반응 위주의 무의미한 발언 55%.
+// 시뮬레이션(6만 판, 베이지안 리더): 기존 단서만 읽으면 약 62%, 발언까지 읽으면 약 65%로
+// 승산이 조금만 오른다. 발언만 믿으면 블러프에 당한다.
+const HINT_LINES: Record<Hand, string[]> = {
+  scissors: [
+    "날카롭게 보고 있어요. 어설픈 말은 바로 잘라낼 거예요.",
+    "결정할 땐 딱 잘라 말하는 편이에요. 지금도 그래요.",
+    "섬세하게, 하지만 예리하게 판단하고 있어요.",
+  ],
+  rock: [
+    "마음 단단히 먹고 왔어요. 쉽게 흔들리진 않아요.",
+    "한번 정하면 묵직하게 밀고 가는 편이에요.",
+    "속으로는 이미 단단히 굳힌 게 하나 있어요.",
+  ],
+  paper: [
+    "마음은 활짝 열 준비가 돼 있어요. 어떻게 다가올래요?",
+    "부드럽게 감싸주는 말에 약한 편이긴 해요.",
+    "솔직하게 다 펼쳐놓고 이야기하는 게 좋아요.",
+  ],
+};
+const NEUTRAL_LINES: Record<string, string[]> = {
+  "열정형": ["심장이 두근거려요. 이런 얘기, 오랜만이에요!", "저도 모르게 주먹에 힘이 들어가네요. 흥분했나 봐요."],
+  "차분형": ["천천히 생각 중이에요. 급하게 정하진 않을래요.", "조건을 하나하나 따져보고 있어요."],
+  "솔직형": ["포장 말고, 진심만 말해줘요. 그게 통해요.", "저는 표정에 다 드러나는 편이에요. 아마도요."],
+  "몽상형": ["무대 조명 아래 선 제 모습이 자꾸 떠올라요.", "이 대화, 왠지 노래 가사 같네요."],
+  "다정형": ["같이 연습할 친구들 생각하면 마음이 놓여요.", "혼자보다 함께가 좋아요. 그건 확실해요."],
+  "승부욕형": ["저, 지는 거 진짜 싫어해요. 각오하세요.", "이길 수 있다는 확신이 들면 바로 달려들 거예요."],
+};
+const REACTION_LINES: Record<RpsResult, string[]> = {
+  win: ["방금 말은 좀 꽂혔어요. 인정할게요.", "그렇게 나오면… 저도 진지해져요."],
+  draw: ["아직 저울질 중이에요. 한 방이 부족해요.", "나쁘진 않은데, 확신은 아직이에요."],
+  lose: ["방금 건 좀 아쉬웠어요. 만회해봐요.", "음, 그 말은 제 취향이 아니었어요."],
+};
+function rollHintLine(c: Candidate, nextThrow: Hand, lastResult?: RpsResult): string {
+  const roll = Math.random();
+  if (roll < 0.25) return pick(HINT_LINES[nextThrow]); // 진실: 다음 수 은유
+  if (roll < 0.45) return pick(HINT_LINES[pick(HANDS.filter((h) => h.key !== nextThrow)).key]); // 블러프
+  if (lastResult && Math.random() < 0.45) return pick(REACTION_LINES[lastResult]);
+  return pick(NEUTRAL_LINES[c.personality] ?? ["조금만 더 설득해봐요. 듣고 있어요."]);
 }
 
 
@@ -859,7 +907,7 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
     if (g.debuted && alb) {
       const momentum = (alb.score - 55) * 0.04;
       const promoBoost = promoMembers.length * 0.35 * promoMult;
-      const decay = (promoMembers.length === 0 ? 0.4 : 0.1) + g.fame * 0.006; // 인지도 비례 감쇠: 높을수록 빨리 식는다
+      const decay = (promoMembers.length === 0 ? 0.4 : 0.1) + g.fame * 0.006;
       g.fame = clamp(g.fame + momentum + promoBoost - decay, 0, 3000);
       income = dailyIncome(g);
     } else if (g.debuted) {
@@ -1132,7 +1180,12 @@ export function App() {
   const [game, setGame] = useState<GameState | null>(null);
   const [hasSave, setHasSave] = useState(false);
   const [started, setStarted] = useState(false);
-  const [screen, setScreen] = useState<"title" | "intro" | "settings" | null>("title");
+  // 게임 시작 시 인트로 CF 영상 먼저 (설정: 매번/첫 실행만/보지 않기, 기본 매번)
+  const [screen, setScreen] = useState<"cf" | "title" | "intro" | "settings" | null>(
+    () => (shouldShowIntroVideo() ? "cf" : "title"),
+  );
+  const [introVideoPref, setIntroVideoPref] = useState<IntroVideoPref>(() => loadIntroVideoPref());
+  const [bgmOn, setBgmOn] = useState<boolean>(() => loadBgmOn());
   const [introStep, setIntroStep] = useState(0);
   const [confirmNewStart, setConfirmNewStart] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1264,23 +1317,33 @@ export function App() {
     setPerforming(false);
   }, []);
 
-  // 공연 BGM: 132BPM 킥/베이스/아르페지오 (WebAudio 합성)
+  // 상황별 BGM (WebAudio 합성 루프): 인트로 영상 중 정지, 타이틀/월드/무대 전환.
+  // 자동재생 정책: 첫 탭/클릭 전에는 재생을 시도하지 않는다.
   useEffect(() => {
-    if (!performing || !game || game.muted) return;
-    let step = 0;
-    const bass = [131, 131, 196, 131, 147, 147, 220, 196];
-    const arp = [523, 659, 784, 1047, 784, 659, 880, 1047];
-    const id = window.setInterval(() => {
-      const s = step++;
-      if (s % 2 === 0) tone(130, 0.16, "sine", 0.22, 0, 48); // 킥
-      else tone(6800, 0.04, "square", 0.018); // 하이햇
-      tone(bass[s % 8]!, 0.2, "triangle", 0.11);
-      if (s % 2 === 0) tone(arp[(s / 2) % 8]!, 0.18, "sine", 0.05);
-    }, (60 / 132 / 2) * 1000);
-    return () => window.clearInterval(id);
-  }, [performing, game?.muted, game]);
+    const unlock = () => bgm.unlock();
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
+  const bgmScene: BgmScene | null =
+    screen === "cf" ? null : performing ? "stage" : started ? "world" : "title";
+  useEffect(() => {
+    bgm.setScene(bgmScene, !bgmOn || (game?.muted ?? false));
+  }, [bgmScene, bgmOn, game?.muted]);
 
   const nextBillTotal = useMemo(() => (game ? monthlyBill(game).total : 0), [game]);
+
+  // 인트로 CF는 세이브 로딩을 기다리지 않고 바로 재생, 끝나면 타이틀 메뉴로
+  if (screen === "cf") {
+    return (
+      <OneScreen>
+        <IntroVideoScreen onDone={() => setScreen("title")} />
+      </OneScreen>
+    );
+  }
 
   if (!game) {
     return (
@@ -1376,7 +1439,7 @@ export function App() {
       ...game,
       negotiation: {
         affection: 0, turn: 0, lastDelta: 0, history: [], streak: 0,
-        nextThrow, tellHand: rollTellHand(nextThrow),
+        nextThrow, tellHand: rollTellHand(nextThrow), hintLine: rollHintLine(c, nextThrow),
         message: c.age < 17
           ? `${PERSONALITIES[c.personality]!.intro} (어린 연습생이라 보호자와 함께 상담 중이에요)`
           : PERSONALITIES[c.personality]!.intro,
@@ -1454,7 +1517,7 @@ export function App() {
           history: [...(neg.history ?? []), opponent],
           lastPlayer: choice.hand, lastOpponent: opponent, lastResult: result,
           streak: result === "win" ? streak + 1 : 0,
-          nextThrow, tellHand: rollTellHand(nextThrow),
+          nextThrow, tellHand: rollTellHand(nextThrow), hintLine: rollHintLine(c, nextThrow, result),
         },
       });
     }, 1700);
@@ -1593,7 +1656,7 @@ export function App() {
       money: game.money - concept.cost,
       fame: clamp(game.fame + fameGain, 0, 3000),
       ...withFandomGain(game, fandomGain),
-      history: [...game.history.slice(-119), { day: game.day, fame: Math.round(clamp(game.fame + fameGain, 0, 3000) * 10) / 10, income: Math.round((clamp(game.fame + fameGain, 0, 3000) * score) / 420) }],
+      history: [...game.history.slice(-119), { day: game.day, fame: Math.round(clamp(game.fame + fameGain, 0, 3000) * 10) / 10, income: Math.round((clamp(game.fame + fameGain, 0, 3000) * score) / 420 + Math.sqrt(teamFandom(game) + fandomGain) * 1.2 * (game.strategy === "fandom" ? 1.5 : 1)) }],
       albums: [...game.albums, { title, concept: concept.label, score, statScore, songScore, day: game.day, review, genreMix: normalized }],
       lastAlbumDay: game.day,
       log: [`앨범 「${title}」(${concept.label} · ${mixLabel}) 발매! 멤버 능력 ${statScore} + 곡 평가 ${songScore}(장르 보너스 ${bonus.total >= 0 ? "+" : ""}${bonus.total}) = 앨범 점수 ${score}. ${review} 주간 차트 점수에도 반영돼요.`, ...game.log].slice(0, 40),
@@ -2645,11 +2708,41 @@ ${rewardText}`, ok: result.score >= 50 });
                 {game.muted ? "꺼짐" : "켜짐"}
               </button>
             </div>
+            <div className="mt-3.5 flex items-center justify-between border-t border-[#f0ddcf] pt-3.5">
+              <div>
+                <span className="text-[15px] font-bold">배경음악 (BGM)</span>
+                <p className="mt-0.5 text-[12px] text-[#8a7a88]">타이틀·탐험·무대 상황에 따라 곡이 바뀌어요.</p>
+              </div>
+              <button type="button" aria-label={bgmOn ? "배경음악 끄기" : "배경음악 켜기"} aria-pressed={bgmOn}
+                onClick={() => { const next = !bgmOn; setBgmOn(next); saveBgmOn(next); }}
+                className={`flex shrink-0 items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-bold text-white active:scale-95 ${bgmOn ? "bg-[#2bb3a3]" : "bg-[#8a7a88]"}`}>
+                <Music size={16} aria-hidden />
+                {bgmOn ? "켜짐" : "꺼짐"}
+              </button>
+            </div>
+            <div className="mt-4 border-t border-[#f0ddcf] pt-3.5">
+              <span className="text-[15px] font-bold">인트로 영상</span>
+              <p className="mt-0.5 text-[12px] text-[#8a7a88]">게임을 시작할 때 홍보 CF 영상을 보여줘요.</p>
+              <div className="mt-2 grid grid-cols-3 gap-1.5" role="group" aria-label="인트로 영상 표시 설정">
+                {([
+                  { key: "always", label: "매번 보기" },
+                  { key: "first", label: "첫 실행만" },
+                  { key: "never", label: "보지 않기" },
+                ] as { key: IntroVideoPref; label: string }[]).map((opt) => (
+                  <button key={opt.key} type="button" aria-label={`인트로 영상 ${opt.label}`}
+                    aria-pressed={introVideoPref === opt.key}
+                    onClick={() => { setIntroVideoPref(opt.key); saveIntroVideoPref(opt.key); }}
+                    className={`rounded-full py-2 text-[13px] font-bold active:scale-95 ${introVideoPref === opt.key ? "bg-[#ff5a76] text-white" : "bg-[#fff1e6] text-[#8a7a88]"}`}>
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
           <div className="mt-3 flex-1 overflow-y-auto rounded-[28px] bg-white p-4 shadow">
             <h2 className="font-display text-[17px]">이렇게 키워요</h2>
             <ul className="mt-2 list-disc space-y-1.5 pl-5 text-[13.5px] leading-relaxed text-[#5c4a58]">
-              <li><b>캐스팅</b>: 길거리 일반인을 가위바위보 심리전으로 설득해 연습생으로 영입해요. 멘트 3개는 전부 그럴싸하고, 앞의 가위/바위/보 승패가 영입 에너지를 결정해요. 표정 단서·성격 경향·직전 패턴을 읽어 이기는 멘트를 고르세요. 잠재력은 합류 후 공개돼요.</li>
+              <li><b>캐스팅</b>: 길거리 일반인을 가위바위보 심리전으로 설득해 연습생으로 영입해요. 멘트 3개는 전부 그럴싸하고, 앞의 가위/바위/보 승패가 영입 에너지를 결정해요. 표정 단서·성격 경향·직전 패턴과 상대의 한마디(가끔 블러프)를 읽어 이기는 멘트를 고르세요. 잠재력은 합류 후 공개돼요.</li>
               <li><b>연습생 육성</b>: 연습으로 능력치가 확 올라요. 대신 수익·팬덤은 없어요. 데뷔 전에 충분히 키워두세요.</li>
               <li><b>데뷔</b>: 멤버 2명 이상, 평균 능력치 {DEBUT_AVG_STAT} 이상이면 데뷔. 이후 개인 팬덤지수(=개인 레벨)가 쌓이고 합산이 팀 팬덤지수가 돼요. 능력치 상승은 미미해져요.</li>
               <li><b>수익</b>: 앨범·공연·방송·CF 섭외. 개인 팬덤이 높을수록 섭외가 자주, 비싸게 들어와요.</li>
@@ -4153,6 +4246,11 @@ function NegotiationPanel({ candidate, negotiation, duel, onChoose, onGiveUp }: 
           <div className="relative mt-2 rounded-2xl rounded-tl-md bg-[#fff6ec] px-3 py-2.5 text-[14px] leading-relaxed text-[#5c4a58]" role="status">
             {bubble}
           </div>
+          {!duel && negotiation.hintLine && (
+            <p className="mt-1.5 px-1 text-[13px] leading-relaxed text-[#8a5a44]" role="status" aria-label={`${candidate.name}의 한마디`}>
+              💬 {candidate.name}: “{negotiation.hintLine}”
+            </p>
+          )}
         </div>
       </div>
 
@@ -4218,7 +4316,7 @@ function NegotiationPanel({ candidate, negotiation, duel, onChoose, onGiveUp }: 
                 ))}
               </p>
             )}
-            <p className="mt-1 text-[11.5px] text-[#8a7ab8]">단서는 가끔 빗나가요. 전부 그럴싸한 멘트 중, 이기는 수를 골라보세요.</p>
+            <p className="mt-1 text-[11.5px] text-[#8a7ab8]">단서와 한마디는 가끔 빗나가거나 블러프예요. 전부 그럴싸한 멘트 중, 이기는 수를 골라보세요.</p>
           </div>
         )}
 
@@ -4416,7 +4514,7 @@ function OffersPanel({ game, onAccept, onDecline, onManualPromo }: {
 }) {
   const team = teamFandom(game);
   const managerFee = game.debuted && game.staff.manager > 0
-    ? Math.round(game.staff.manager * (2 + team * 0.03)) : 0;
+    ? Math.round(game.staff.manager * (2 + Math.sqrt(team) * 0.35)) : 0;
   return (
     <div>
       <div className="rounded-3xl bg-gradient-to-br from-[#2b2430] to-[#4a2c4d] p-3.5 text-white shadow">

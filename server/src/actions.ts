@@ -61,6 +61,7 @@ const stateSchema = z.object({
       lastOpponent: z.enum(["scissors", "rock", "paper"]).optional(),
       lastResult: z.enum(["win", "draw", "lose"]).optional(),
       streak: z.number().int().min(0).max(10).optional(),
+      hintLine: z.string().max(120).optional(),
     })
     .nullable(),
   albums: z
