@@ -1,0 +1,32 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+client/dist/
+client/dist-cvm/
+server/dist/
+.space-build/
+
+# save data / databases (개인 진행 데이터는 커밋하지 않는다)
+*.db
+*.db-shm
+*.db-wal
+app.db*
+
+# audit / harness artifacts
+audits/
+.harness/
+
+# local env / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.log

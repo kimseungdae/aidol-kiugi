@@ -1,0 +1,199 @@
+import { defineAction, z, type ActionsModule } from "@hatch/space-sdk";
+import { eq } from "drizzle-orm";
+import * as schema from "./schema";
+
+const lookSchema = z.object({
+  hair: z.string().max(20),
+  outfit: z.string().max(20),
+  style: z.number().int().min(0).max(3),
+  skin: z.string().max(20),
+  // 남자 멤버 확장 (v5) — 구 세이브에는 없어 optional, 마이그레이션에서 여자 기본값
+  gender: z.enum(["female", "male"]).optional(),
+});
+
+const candidateSchema = z.object({
+  id: z.string().max(40),
+  name: z.string().min(1).max(12),
+  age: z.number().int().min(13).max(40),
+  personality: z.string().max(20),
+  interest: z.string().max(20),
+  grade: z.enum(["일반", "우수", "희귀"]),
+  vocal: z.number().min(0).max(200),
+  dance: z.number().min(0).max(200),
+  charm: z.number().min(0).max(200),
+  potential: z.number().min(0.5).max(2.5),
+  look: lookSchema,
+});
+
+const memberSchema = candidateSchema.extend({
+  fatigue: z.number().min(0).max(100),
+  schedule: z.enum(["vocal", "dance", "charm", "rest", "promo"]),
+  joinedDay: z.number().int().min(1),
+  loyalty: z.number().min(0).max(100).optional(),
+});
+
+const stateSchema = z.object({
+  version: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
+  money: z.number().min(-1e7).max(1e9),
+  day: z.number().int().min(1).max(100000),
+  fame: z.number().min(0).max(100000),
+  debuted: z.boolean(),
+  groupName: z.string().min(1).max(16),
+  members: z.array(memberSchema).max(6),
+  candidate: candidateSchema.nullable(),
+  negotiation: z
+    .object({
+      affection: z.number().min(0).max(100),
+      turn: z.number().int().min(0).max(10),
+      message: z.string().max(300),
+      lastDelta: z.number().min(-50).max(50),
+    })
+    .nullable(),
+  albums: z
+    .array(
+      z.object({
+        title: z.string().max(40),
+        concept: z.string().max(20),
+        score: z.number().min(0).max(300),
+        statScore: z.number().min(0).max(300),
+        songScore: z.number().min(0).max(300),
+        day: z.number().int().min(1),
+        review: z.string().max(200),
+      }),
+    )
+    .max(100),
+  history: z
+    .array(
+      z.object({
+        day: z.number().int().min(1),
+        fame: z.number().min(0).max(100000),
+        income: z.number().min(-1e7).max(1e9),
+      }),
+    )
+    .max(400),
+  bills: z
+    .array(
+      z.object({
+        day: z.number().int().min(1),
+        rent: z.number().min(0).max(1e7),
+        living: z.number().min(0).max(1e7),
+        total: z.number().min(0).max(1e7),
+      }),
+    )
+    .max(200),
+  log: z.array(z.string().max(300)).max(60),
+  lastAlbumDay: z.number().int().min(0).max(100000),
+  gameOver: z.boolean(),
+  muted: z.boolean(),
+  totalEarned: z.number().min(0).max(1e12),
+  scoutCount: z.number().int().min(0).max(100000),
+  // 대형 확장 (v3) — v2 세이브 마이그레이션 위해 전부 optional
+  chapter: z.number().int().min(0).max(20).optional(),
+  storyDone: z.array(z.string().max(20)).max(30).optional(),
+  flags: z.array(z.string().max(30)).max(60).optional(),
+  fandom: z.number().min(0).max(100000).optional(),
+  rivalFame: z.number().min(0).max(100000).optional(),
+  staff: z.object({
+    trainer: z.number().int().min(0).max(3),
+    manager: z.number().int().min(0).max(3),
+    promo: z.number().int().min(0).max(3),
+  }).optional(),
+  facilities: z.object({
+    practice: z.number().int().min(0).max(3),
+    studio: z.number().int().min(0).max(3),
+    dorm: z.number().int().min(0).max(3),
+  }).optional(),
+  outfits: z.array(z.string().max(20)).max(20).optional(),
+  equippedOutfit: z.string().max(20).optional(),
+  endingsSeen: z.array(z.string().max(20)).max(20).optional(),
+  endingId: z.string().max(20).nullable().optional(),
+  best: z.object({
+    rhythm: z.number().min(0).max(100),
+    vocal: z.number().min(0).max(100),
+    fan: z.number().min(0).max(100),
+  }).optional(),
+  strategy: z.string().max(20).optional(),
+  district: z.string().max(20).optional(),
+  trophies: z.array(z.string().max(40)).max(60).optional(),
+  claimedMissions: z.array(z.string().max(30)).max(60).optional(),
+  counselDay: z.number().int().min(0).max(100000).optional(),
+  miniDay: z.number().int().min(0).max(100000).optional(),
+  miniCount: z.number().int().min(0).max(1000).optional(),
+  totalConcerts: z.number().int().min(0).max(100000).optional(),
+  fanMeetings: z.number().int().min(0).max(100000).optional(),
+  // 지속 확장 증분 1 (v4) — v3 이하 세이브 마이그레이션 위해 전부 optional
+  quests: z.array(z.object({
+    id: z.string().max(60), defId: z.string().max(40), title: z.string().max(60),
+    giver: z.string().max(40), category: z.enum(["NPC 의뢰", "멤버 개인", "지역 퀘스트"]),
+    desc: z.string().max(200), metric: z.string().max(40),
+    target: z.number().min(0).max(10000), baseline: z.number().min(-10000).max(1000000),
+    rewardMoney: z.number().min(0).max(10000), rewardFame: z.number().min(0).max(1000),
+    rewardFandom: z.number().min(0).max(1000),
+    memberId: z.string().max(60), stat: z.string().max(20), zoneId: z.string().max(30),
+    acceptedDay: z.number().int().min(1).max(100000),
+  })).max(30).optional(),
+  completedQuests: z.array(z.string().max(60)).max(100).optional(),
+  trackedQuestId: z.string().max(60).nullable().optional(),
+  goalClaims: z.record(z.string().max(40), z.string().max(30)).optional(),
+  counters: z.record(z.string().max(40), z.number().min(0).max(1000000)).optional(),
+  daily: z.object({
+    day: z.number().int().min(0).max(100000),
+    cafe: z.number().int().min(0).max(10000), photo: z.number().int().min(0).max(10000),
+    scout: z.number().int().min(0).max(10000), mini: z.number().int().min(0).max(10000),
+    shop: z.number().int().min(0).max(10000),
+  }).optional(),
+  interiorOwned: z.array(z.string().max(40)).max(60).optional(),
+  interiorEquipped: z.array(z.string().max(40)).max(60).optional(),
+  accessoriesOwned: z.array(z.string().max(40)).max(30).optional(),
+  equippedAccessory: z.string().max(40).optional(),
+  stageOwned: z.array(z.string().max(40)).max(40).optional(),
+  stageEquipped: z.record(z.string().max(20), z.string().max(40)).optional(),
+  photocards: z.record(z.string().max(40), z.number().int().min(0).max(10000)).optional(),
+  goods: z.record(z.string().max(40), z.number().int().min(0).max(10000)).optional(),
+  festivalClaimed: z.array(z.string().max(20)).max(200).optional(),
+});
+
+export const Actions = {
+  getState: defineAction({
+    description: "아이돌 육성 경영 게임의 저장된 진행 상태를 불러옵니다.",
+    request: z.object({}),
+    response: z.object({ state: stateSchema.nullable() }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.gameState).where(eq(schema.gameState.id, 1));
+      const row = rows[0];
+      if (!row) return { state: null };
+      try {
+        const parsed = stateSchema.safeParse(JSON.parse(row.stateJson));
+        return { state: parsed.success ? parsed.data : null };
+      } catch {
+        return { state: null };
+      }
+    },
+  }),
+  saveState: defineAction({
+    description: "아이돌 육성 경영 게임의 진행 상태를 저장합니다.",
+    request: z.object({ state: stateSchema }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const json = JSON.stringify(args.state);
+      const now = Date.now();
+      await db
+        .insert(schema.gameState)
+        .values({ id: 1, stateJson: json, updatedAt: now })
+        .onConflictDoUpdate({ target: schema.gameState.id, set: { stateJson: json, updatedAt: now } });
+      return { ok: true };
+    },
+  }),
+  resetState: defineAction({
+    description: "저장된 진행 상태를 지우고 새 기획사로 다시 시작합니다.",
+    request: z.object({}),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.gameState).where(eq(schema.gameState.id, 1));
+      return { ok: true };
+    },
+  }),
+} satisfies ActionsModule;
