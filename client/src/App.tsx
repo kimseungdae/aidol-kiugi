@@ -20,6 +20,12 @@ ACCESSORIES, CAFE_MENU, DecoratePanel, FunPanel, GOAL_DEFS, GOODS, GoalsPanel, I
 MemoryGame, PHOTOCARDS, QUEST_DEFS, QuestPanel, STAGE_OPTIONS, accessoryBonus, festivalForDay,
 type ActiveQuestView, type DailyStats, type FunTab, type GoalView, type QuestInstance, type QuestOffer,
 } from "./increment";
+import {
+FandomPanel, GENRES, MemberStoryModal, MERCH_ITEMS, TITLE_SUGGESTIONS,
+affectionLabel, daysToChart, fansignPreview, genreBonus, normalizeMix,
+settleChart, simulateMerchSales, storyAvailability, storySceneFor, trendingGenre,
+type ChartBaseline, type ChartResult, type GenreMix, type StoryChoice
+} from "./fandom";
 
 // ---------- types ----------
 type Schedule = "vocal" | "dance" | "charm" | "rest" | "promo";
@@ -31,6 +37,9 @@ interface Candidate {
 interface Member extends Candidate {
   fatigue: number; schedule: Schedule; joinedDay: number; loyalty: number;
   fandom: number; // 개인 팬덤지수 = 개인 레벨. 데뷔 전(연습생)에는 항상 0
+  affection: number; // 대표와의 호감도 (상담/스토리/팬사인회로 상승, 연습 효율 보너스)
+  storyStage: number; // 개인 스토리 완료 단계 0~3
+  storyLastDay: number; // 마지막 개인 스토리 진행 날짜
 }
 // CF/섭외 오퍼: 개인 팬덤지수가 높을수록 자주, 비싸게 들어온다
 interface Offer {
@@ -39,9 +48,12 @@ interface Offer {
   reward: number; fameGain: number; fandomGain: number; fatigue: number;
   createdDay: number; expiresDay: number;
 }
-interface Album { title: string; concept: string; score: number; statScore: number; songScore: number; day: number; review: string }
+interface Album {
+  title: string; concept: string; score: number; statScore: number; songScore: number; day: number; review: string;
+  genreMix?: GenreMix; // 곡 커스터마이징 장르 비율 (댄스/발라드/힙합)
+}
 interface GameState {
-  version: 6; money: number; day: number; fame: number; debuted: boolean; groupName: string;
+  version: 7; money: number; day: number; fame: number; debuted: boolean; groupName: string;
   members: Member[]; candidate: Candidate | null;
   negotiation: { affection: number; turn: number; message: string; lastDelta: number } | null;
   albums: Album[]; history: { day: number; fame: number; income: number }[];
@@ -71,6 +83,11 @@ interface GameState {
   building: number; // 0 반지하 → 1 작은 사무실 → 2 중형 빌딩 → 3 대형 사옥
   offers: Offer[]; // 대기 중인 CF/섭외 오퍼
   lastManualPromoDay: number; // 대표 직접 홍보를 한 마지막 날짜 (하루 1회)
+  // 팬덤 경제 증분 (v7)
+  merchStock: Record<string, number>; // 굿즈 제작 재고 (판매용)
+  lastFansignDay: number; fansignCount: number;
+  chartHistory: ChartResult[]; // 라이벌 주간 차트 결과
+  chartWeekStartDay: number; chartBaseline: ChartBaseline; weekPromoDays: number;
 }
 
 // ---------- constants (기획 수치) ----------
@@ -389,9 +406,10 @@ function defaultState(): GameState {
     vocal: 34, dance: 30, charm: 36, potential: 1.2,
     look: { hair: "#6b4226", outfit: "#ff5a76", style: 0, skin: "#ffe3d3", gender: "female" },
     fatigue: 10, schedule: "dance", joinedDay: 1, loyalty: 60, fandom: 0,
+    affection: 45, storyStage: 0, storyLastDay: 0,
   };
   return {
-    version: 6, money: START_MONEY, day: 1, fame: 0, debuted: false, groupName: "새벽별",
+    version: 7, money: START_MONEY, day: 1, fame: 0, debuted: false, groupName: "새벽별",
     members: [first], candidate: null, negotiation: null,
     albums: [], history: [{ day: 1, fame: 0, income: 0 }], bills: [],
     log: ["반지하 연습실에서 기획사를 시작했어요. 일반인을 캐스팅해 연습생으로 키우고, 데뷔시켜 팬덤을 쌓아 더 큰 건물로 이사하세요!"],
@@ -413,6 +431,9 @@ function defaultState(): GameState {
     stageEquipped: { light: "light_pink", bg: "bg_curtain", fx: "fx_none" },
     photocards: {}, goods: {}, festivalClaimed: [],
     building: 0, offers: [], lastManualPromoDay: 0,
+    merchStock: {}, lastFansignDay: 0, fansignCount: 0,
+    chartHistory: [], chartWeekStartDay: 1,
+    chartBaseline: { fame: 0, fandom: 0, albums: 0 }, weekPromoDays: 0,
   };
 }
 
@@ -428,11 +449,13 @@ function migrateState(raw: unknown): GameState {
   const legacyFandom = r.debuted ? (r.fandom ?? 0) : 0;
   const members = rawMembers.map((m) => ({
     ...m, loyalty: m.loyalty ?? 55,
+    affection: m.affection ?? clamp(Math.round((m.loyalty ?? 55) * 0.7), 0, 100),
+    storyStage: m.storyStage ?? 0, storyLastDay: m.storyLastDay ?? 0,
     fandom: r.debuted ? (m.fandom ?? legacyFandom / Math.max(1, rawMembers.length)) : 0,
     look: { ...m.look, gender: m.look.gender ?? "female" as Gender },
   }));
   return {
-    ...base, ...r, version: 6,
+    ...base, ...r, version: 7,
     members,
     fandom: members.reduce((sum, m) => sum + m.fandom, 0),
     building: r.building ?? 1,
@@ -458,6 +481,16 @@ function migrateState(raw: unknown): GameState {
     stageEquipped: { ...base.stageEquipped, ...(r.stageEquipped ?? {}) },
     photocards: r.photocards ?? {}, goods: r.goods ?? {},
     festivalClaimed: r.festivalClaimed ?? [],
+    merchStock: r.merchStock ?? {}, lastFansignDay: r.lastFansignDay ?? 0,
+    fansignCount: r.fansignCount ?? 0,
+    chartHistory: r.chartHistory ?? [],
+    chartWeekStartDay: r.chartWeekStartDay ?? (r.day ?? base.day),
+    chartBaseline: r.chartBaseline ?? {
+      fame: r.fame ?? 0,
+      fandom: members.reduce((sum, m) => sum + m.fandom, 0),
+      albums: (r.albums ?? []).length,
+    },
+    weekPromoDays: r.weekPromoDays ?? 0,
   };
 }
 
@@ -524,6 +557,11 @@ function metricValue(g: GameState, metric: string, memberId = "", stat = ""): nu
     case "quests_done": return g.completedQuests.length;
     case "cards": return PHOTOCARDS.filter((c) => (g.photocards[c.id] ?? 0) > 0).length;
     case "endings": return g.endingsSeen.length;
+    case "chart_wins": return g.chartHistory.filter((c) => c.rank === 1).length;
+    case "chart_best": return g.chartHistory.length === 0 ? 0 : 5 - Math.min(...g.chartHistory.map((c) => c.rank));
+    case "fansigns": return g.fansignCount;
+    case "merch_sold": return g.counters.merch_sold ?? 0;
+    case "stories": return g.members.reduce((sum, m) => sum + m.storyStage, 0);
     default: return g.counters[metric] ?? 0;
   }
 }
@@ -618,7 +656,10 @@ function grantPhotocard(g: GameState, preferredId = ""): { photocards: Record<st
 }
 
 // ---------- day advance ----------
-interface AdvanceResult { state: GameState; bill: GameState["bills"][number] | null; summary: string; event: GameEvent | null }
+interface AdvanceResult {
+  state: GameState; bill: GameState["bills"][number] | null; summary: string;
+  event: GameEvent | null; charts: ChartResult[];
+}
 function advanceDays(input: GameState, days: number): AdvanceResult {
   let g: GameState = {
     ...input,
@@ -628,6 +669,9 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
   };
   let bill: AdvanceResult["bill"] = null;
   let earned = 0;
+  let merchEarned = 0;
+  let chartEarned = 0;
+  const charts: ChartResult[] = [];
   const events: string[] = [];
   const synergyBonus = Math.min(0.3, synergyList(g.members).length * 0.05);
 
@@ -644,7 +688,8 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
       const fatigueGain = Math.max(10, 30 - g.staff.manager * 4 - g.facilities.dorm * 3);
       // 연습생 때는 능력치가 확 오르고, 데뷔 후에는 미미하게 오른다 (건물 환경 보너스 포함)
       const practiceMult = (g.debuted ? DEBUTED_PRACTICE_MULT : TRAINEE_PRACTICE_MULT) * buildingOf(g).practiceMult;
-      const gain = (facility = 0) => Math.round(rand(2, 4) * m.potential * eff * practiceMult * (1 + facility * 0.1) * 10) / 10;
+      const affectionMult = 1 + m.affection / 500; // 호감도가 높으면 연습 효율 최대 +20%
+      const gain = (facility = 0) => Math.round(rand(2, 4) * m.potential * eff * practiceMult * affectionMult * (1 + facility * 0.1) * 10) / 10;
       switch (m.schedule) {
         case "vocal": m.vocal = clamp(m.vocal + gain(g.facilities.studio), 0, 150); m.fatigue = clamp(m.fatigue + fatigueGain, 0, 100); break;
         case "dance": m.dance = clamp(m.dance + gain(g.facilities.practice), 0, 150); m.fatigue = clamp(m.fatigue + fatigueGain, 0, 100); break;
@@ -657,6 +702,8 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
       }
       // 밤에는 숙소에서 자고 일어나 피로가 조금 회복된다 (스케줄과 별개, 숙소 시설 보너스)
       m.fatigue = clamp(m.fatigue - SLEEP_RECOVERY - g.facilities.dorm * 3, 0, 100);
+      // 호감도가 깊은 멤버는 충성도가 조금씩 오른다
+      if (m.affection >= 70) m.loyalty = clamp(m.loyalty + 0.3, 0, 100);
     }
 
     // 인지도 & idle 수익
@@ -696,6 +743,19 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
         income += Math.round(g.staff.manager * (2 + teamFandom(g) * 0.03));
       }
     }
+    g.weekPromoDays += promoMembers.length;
+    // 굿즈샵 일일 판매: 재고가 있으면 팀 팬덤·인지도 비례 수요만큼 자동으로 팔린다
+    if (g.debuted) {
+      const sales = simulateMerchSales(g.merchStock, teamFandom(g), g.fame);
+      if (sales.sold > 0) {
+        g.merchStock = sales.stock;
+        income += sales.revenue;
+        merchEarned += sales.revenue;
+        g.counters = { ...g.counters, merch_sold: (g.counters.merch_sold ?? 0) + sales.sold };
+        const fanGain = withFandomGain(g, sales.sold * 0.15);
+        g.members = fanGain.members;
+      }
+    }
     g.fandom = teamFandom(g);
     g.rivalFame = clamp(g.rivalFame + rand(0.15, 0.75) + (g.day > 120 ? 0.35 : 0), 0, 3000);
     if (g.debuted && g.fame > g.rivalFame && !g.trophies.includes("라이벌 추월")) {
@@ -732,6 +792,36 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
       }
     }
 
+    // 라이벌 주간 차트 발표 (7일마다): 그 주 앨범/홍보/팬덤 증가량으로 순위 결정 + 보상
+    if ((g.day - 1) % 7 === 0 && g.day > 1 && !g.gameOver) {
+      const chart = settleChart({
+        day: g.day, groupName: g.groupName, fame: g.fame, fandom: teamFandom(g),
+        rivalFame: g.rivalFame, baseline: g.chartBaseline, albums: g.albums,
+        weekStartDay: g.chartWeekStartDay, promoDays: g.weekPromoDays, debuted: g.debuted,
+      });
+      charts.push(chart);
+      g.chartHistory = [...g.chartHistory.slice(-59), chart];
+      if (g.debuted) {
+        g.money += chart.rewardMoney;
+        g.totalEarned += chart.rewardMoney;
+        chartEarned += chart.rewardMoney;
+        g.fame = clamp(g.fame + chart.rewardFame, 0, 3000);
+        const fanGain = withFandomGain(g, chart.rewardFandom);
+        g.members = fanGain.members;
+        g.fandom = fanGain.fandom;
+        events.push(`주간 차트 ${chart.week}주차 발표: ${g.groupName} ${chart.rank}위 (${chart.score}점) · 보상 ${chart.rewardMoney}만원 · 인지도 +${chart.rewardFame} · 팬덤 +${chart.rewardFandom}`);
+        if (chart.rank === 1 && !g.trophies.includes("주간 차트 1위")) {
+          g.trophies = [...g.trophies, "주간 차트 1위"];
+          events.push("트로피 획득: 주간 차트 1위");
+        }
+      } else {
+        events.push(`주간 차트 ${chart.week}주차 발표: 라이벌 그룹들이 차트를 차지했어요. 데뷔하면 우리도 순위에 오를 수 있어요.`);
+      }
+      g.chartWeekStartDay = g.day;
+      g.chartBaseline = { fame: g.fame, fandom: teamFandom(g), albums: g.albums.length };
+      g.weekPromoDays = 0;
+    }
+
     // 월 납부 (30일마다)
     if ((g.day - 1) % 30 === 0 && g.day > 1) {
       const mb = monthlyBill(g);
@@ -763,6 +853,8 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
 
   const summaryParts: string[] = [];
   if (earned > 0) summaryParts.push(`수익 +${fmtMoney(earned)}`);
+  if (merchEarned > 0) summaryParts.push(`굿즈 판매 ${fmtMoney(merchEarned)} 포함`);
+  if (chartEarned > 0) summaryParts.push(`차트 보상 +${fmtMoney(chartEarned)}`);
   if (bill) summaryParts.push(`월 납부 -${fmtMoney(bill.total)}`);
   const summary = summaryParts.length > 0 ? summaryParts.join(" · ") : `${days}일이 지났어요`;
   g.log = [...events.reverse(), ...g.log].slice(0, 40);
@@ -771,7 +863,7 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
   if (!g.gameOver && g.members.length > 0 && Math.random() < (days >= 7 ? 0.75 : 0.3)) {
     event = EVENTS[Math.floor(Math.random() * EVENTS.length)] ?? null;
   }
-  return { state: g, bill, summary, event };
+  return { state: g, bill, summary, event, charts };
 }
 
 // ---------- sound ----------
@@ -868,7 +960,7 @@ function FameChart({ history }: { history: GameState["history"] }) {
 }
 
 // ---------- app: 3D 맵 탐험 + 패널 UI ----------
-type Panel = "desk" | "schedule" | "stage" | "candidate" | "negotiation" | "story" | "minigame" | "map" | "collection" | "company" | "quest" | "goals" | "decorate" | "fun" | "offers" | null;
+type Panel = "desk" | "schedule" | "stage" | "candidate" | "negotiation" | "story" | "minigame" | "map" | "collection" | "company" | "quest" | "goals" | "decorate" | "fun" | "offers" | "fandom" | null;
 type MiniKind = "rhythm" | "vocal" | "fan" | "memory";
 type Weather = "sunny" | "cloudy" | "rain" | "snow";
 
@@ -914,6 +1006,8 @@ export function App() {
   const [weather, setWeather] = useState<Weather>("sunny");
   const [negStreak, setNegStreak] = useState(0);
   const [funTab, setFunTab] = useState<FunTab>("game");
+  const [memberStoryId, setMemberStoryId] = useState<string | null>(null);
+  const [chartNotice, setChartNotice] = useState<ChartResult | null>(null);
   const [funNonce, setFunNonce] = useState(0);
   const toastTimer = useRef<number | undefined>(undefined);
   const teleportSeq = useRef(0);
@@ -1042,7 +1136,7 @@ export function App() {
   const incomeToday = dailyIncome(game);
   const debutReady = game.members.length >= 2 && avgStat(game.members) >= DEBUT_AVG_STAT;
   const albumCooldown = game.lastAlbumDay > 0 && game.day - game.lastAlbumDay < 14;
-  const paused = panel !== null || billNotice !== null || confirmReset || confirmScout !== null || game.gameOver || resultMsg !== null || reveal !== null || storyScene !== null || eventModal !== null || miniGame !== null || audition !== null || npcTalk !== null || endingModal !== null;
+  const paused = panel !== null || billNotice !== null || confirmReset || confirmScout !== null || game.gameOver || resultMsg !== null || reveal !== null || storyScene !== null || eventModal !== null || miniGame !== null || audition !== null || npcTalk !== null || endingModal !== null || memberStoryId !== null || chartNotice !== null;
   startedRef.current = started;
   pausedRef.current = paused;
   const night = isNightPhase(timePhase);
@@ -1075,8 +1169,11 @@ export function App() {
   const claimableGoal = goalsNow.find((g) => g.canClaim) ?? null;
   const nearestGoal = goalsNow.filter((g) => !g.claimed)
     .sort((a, b) => (b.current / b.target) - (a.current / a.target))[0] ?? null;
+  const storyReadyMember = game.members.find((m) => storyAvailability(m, game).ready) ?? null;
   const objectiveSub = claimableQuest
     ? `퀘스트 완료! 「${claimableQuest.quest.title}」 보상을 받으세요`
+    : storyReadyMember
+      ? `${storyReadyMember.name} 개인 스토리 열림 · 이야기하기`
     : trackedQuest
       ? `추적 퀘스트 「${trackedQuest.quest.title}」 ${Math.min(trackedQuest.progress, trackedQuest.quest.target)}/${trackedQuest.quest.target}`
       : claimableGoal
@@ -1137,7 +1234,7 @@ export function App() {
     if (choice.kind === "good") sound(sfx.good); else if (choice.kind === "bad") sound(sfx.bad); else sound(sfx.pop);
 
     if (affection >= NEG_TARGET) {
-      const member: Member = { ...c, fatigue: 0, schedule: "dance", joinedDay: game.day, loyalty: 55, fandom: 0 };
+      const member: Member = { ...c, fatigue: 0, schedule: "dance", joinedDay: game.day, loyalty: 55, fandom: 0, affection: 40, storyStage: 0, storyLastDay: 0 };
       sound(sfx.drumroll);
       setPanel(null);
       setGame({
@@ -1188,7 +1285,7 @@ export function App() {
   const advanceGameDays = (days: number, dawn: boolean) => {
     if (game.gameOver) return;
     sound(sfx.day);
-    const { state, bill, summary, event } = advanceDays(game, days);
+    const { state, bill, summary, event, charts } = advanceDays(game, days);
     setGame(state);
     const wRoll = Math.random();
     setWeather(wRoll < 0.55 ? "sunny" : wRoll < 0.75 ? "cloudy" : wRoll < 0.92 ? "rain" : "snow");
@@ -1198,7 +1295,11 @@ export function App() {
         ? `아침이 밝았어요! 멤버들이 일어나 활동을 시작해요 · ${dateLabel(state.day)} · ${summary}`
         : `${dateLabel(state.day)} · ${summary}`);
     }
-    if (event && !state.gameOver) window.setTimeout(() => setEventModal(event), bill ? 900 : 350);
+    const latestChart = charts[charts.length - 1] ?? null;
+    if (latestChart && state.debuted && !state.gameOver) {
+      window.setTimeout(() => setChartNotice(latestChart), bill ? 900 : 350);
+      if (latestChart.rank === 1) sound(sfx.fanfare);
+    } else if (event && !state.gameOver) window.setTimeout(() => setEventModal(event), bill ? 900 : 350);
     if (state.gameOver) {
       sound(sfx.bad); stopPerformance();
       if (!state.endingsSeen.includes("bankrupt")) {
@@ -1265,7 +1366,7 @@ export function App() {
     startPerformance(16);
   };
 
-  const releaseAlbum = (conceptKey: string) => {
+  const releaseAlbum = (conceptKey: string, customTitle: string, mix: GenreMix) => {
     const concept = ALBUM_CONCEPTS.find((c) => c.key === conceptKey)!;
     if (game.money < concept.cost) { showToast(`앨범 제작비 ${concept.cost}만원이 부족해요`); return; }
     if (albumCooldown) { showToast(`다음 앨범은 ${14 - (game.day - game.lastAlbumDay)}일 뒤에 발매할 수 있어요`); return; }
@@ -1275,28 +1376,36 @@ export function App() {
     const synergyScore = Math.min(8, synergyList(game.members).length * 2);
     const outfitBonus = outfitOf(game).fame + accessoryBonus(game.equippedAccessory);
     const statScore = Math.round(weighted * 0.65) + synergyScore + outfitBonus;
-    const songScore = randInt(concept.songMin, concept.songMax) + game.facilities.studio * 2
-      + (game.strategy === "performance" ? 3 : 0);
+    // 곡 커스터마이징: 장르 믹스가 멤버 강점과 맞으면 보너스, 이번 주 트렌드 장르가 주력이면 추가 보너스,
+    // 힙합 비중이 높을수록 곡 평가 변동폭이 커진다. 댄스는 인지도 반응, 발라드는 팬덤 반응을 키운다.
+    const normalized = normalizeMix(mix);
+    const bonus = genreBonus(mix, { vocal: avg("vocal"), dance: avg("dance"), charm: avg("charm") }, weighted, game.day);
+    const hiphopSwing = Math.round(rand(-5, 7) * normalized.hiphop);
+    const songScore = Math.max(5, randInt(concept.songMin, concept.songMax) + game.facilities.studio * 2
+      + (game.strategy === "performance" ? 3 : 0) + bonus.total + hiphopSwing);
     const score = statScore + songScore;
     const review =
       score >= 80 ? "대박! 차트 상위권을 노리는 명반이라는 평가예요."
       : score >= 65 ? "좋은 앨범! 팬덤이 빠르게 커지고 있어요."
       : score >= 50 ? "무난한 앨범. 홍보를 꾸준히 해야 인지도가 유지돼요."
       : "아쉬운 평가… 홍보 없이는 인지도가 빠르게 떨어져요.";
-    const title = ALBUM_TITLES[game.albums.length % ALBUM_TITLES.length]!;
+    const title = customTitle.trim().slice(0, 20) || ALBUM_TITLES[game.albums.length % ALBUM_TITLES.length]!;
+    const mixLabel = GENRES.map((g) => `${g.label} ${Math.round(normalized[g.key] * 100)}%`).join(" · ");
+    const fameGain = score * 0.35 * (1 + normalized.dance * 0.3);
+    const fandomGain = score * (concept.key === "fresh" ? 0.5 : 0.4) * (1 + normalized.ballad * 0.4);
     sound(score >= 65 ? sfx.fanfare : sfx.coin);
     setPanel(null);
     setGame({
       ...game,
       money: game.money - concept.cost,
-      fame: clamp(game.fame + score * 0.35, 0, 3000),
-      ...withFandomGain(game, score * (concept.key === "fresh" ? 0.5 : 0.4)),
-      history: [...game.history.slice(-119), { day: game.day, fame: Math.round(clamp(game.fame + score * 0.35, 0, 3000) * 10) / 10, income: Math.round((clamp(game.fame + score * 0.35, 0, 3000) * score) / 220) }],
-      albums: [...game.albums, { title, concept: concept.label, score, statScore, songScore, day: game.day, review }],
+      fame: clamp(game.fame + fameGain, 0, 3000),
+      ...withFandomGain(game, fandomGain),
+      history: [...game.history.slice(-119), { day: game.day, fame: Math.round(clamp(game.fame + fameGain, 0, 3000) * 10) / 10, income: Math.round((clamp(game.fame + fameGain, 0, 3000) * score) / 220) }],
+      albums: [...game.albums, { title, concept: concept.label, score, statScore, songScore, day: game.day, review, genreMix: normalized }],
       lastAlbumDay: game.day,
-      log: [`앨범 「${title}」(${concept.label}) 발매! 멤버 능력 ${statScore} + 곡 평가 ${songScore} = 앨범 점수 ${score}. ${review}`, ...game.log].slice(0, 40),
+      log: [`앨범 「${title}」(${concept.label} · ${mixLabel}) 발매! 멤버 능력 ${statScore} + 곡 평가 ${songScore}(장르 보너스 ${bonus.total >= 0 ? "+" : ""}${bonus.total}) = 앨범 점수 ${score}. ${review} 주간 차트 점수에도 반영돼요.`, ...game.log].slice(0, 40),
     });
-    showToast(`앨범 점수 ${score}점! ${review}`);
+    showToast(`앨범 「${title}」 점수 ${score}점! ${review}`);
     startPerformance(16);
   };
 
@@ -1484,10 +1593,93 @@ ${rewardText}`, ok: result.score >= 50 });
     setGame({
       ...game, counselDay: game.day,
       members: game.members.map((m) => m.id === member.id
-        ? { ...m, loyalty: clamp(m.loyalty + 10, 0, 100), fatigue: clamp(m.fatigue - 18, 0, 100) } : m),
-      log: [`${member.name}와 고민 상담을 했어요. 충성도 +10, 피로 -18`, ...game.log].slice(0, 40),
+        ? { ...m, loyalty: clamp(m.loyalty + 10, 0, 100), affection: clamp(m.affection + 6, 0, 100), fatigue: clamp(m.fatigue - 18, 0, 100) } : m),
+      log: [`${member.name}와 고민 상담을 했어요. 충성도 +10, 호감도 +6, 피로 -18`, ...game.log].slice(0, 40),
     });
-    showToast(`${member.name}: "대표님, 이야기 들어주셔서 고마워요!" 충성도 +10`);
+    showToast(`${member.name}: "대표님, 이야기 들어주셔서 고마워요!" 충성도 +10 · 호감도 +6`);
+  };
+
+  // 멤버 개인 스토리 선택 적용 (호감도/충성도/능력치/개인 팬덤)
+  const chooseMemberStory = (choice: StoryChoice) => {
+    const member = game.members.find((m) => m.id === memberStoryId);
+    if (!member) { setMemberStoryId(null); return; }
+    const e = choice.effect;
+    if ((e.money ?? 0) < 0 && game.money < -(e.money ?? 0)) {
+      showToast(`비용 ${-(e.money ?? 0)}만원이 부족해요. 다른 선택을 골라주세요`);
+      return;
+    }
+    sound(sfx.good);
+    const withFan = withFandomGain(game, e.fandom ?? 0, member.id);
+    setGame({
+      ...game,
+      money: game.money + (e.money ?? 0),
+      fandom: withFan.fandom,
+      members: withFan.members.map((m) => m.id === member.id ? {
+        ...m,
+        affection: clamp(m.affection + e.affection, 0, 100),
+        loyalty: clamp(m.loyalty + (e.loyalty ?? 0), 0, 100),
+        fatigue: clamp(m.fatigue + (e.fatigue ?? 0), 0, 100),
+        ...(e.stat && e.statGain ? { [e.stat]: clamp(m[e.stat] + e.statGain, 0, 150) } : {}),
+        storyStage: Math.min(3, m.storyStage + 1),
+        storyLastDay: game.day,
+      } : m),
+      log: [`${member.name} 개인 스토리 ${member.storyStage + 1}단계 — ${choice.result}`, ...game.log].slice(0, 40),
+    });
+    setMemberStoryId(null);
+    setResultMsg({ title: `${member.name}의 이야기`, body: choice.result, ok: true });
+  };
+
+  // 팬사인회 개최: 팀 팬덤 비례 참석/수익, 멤버 피로, 쿨다운 7일
+  const holdFansign = () => {
+    if (!game.debuted) { showToast("팬사인회는 데뷔 후 열 수 있어요"); return; }
+    const preview = fansignPreview(teamFandom(game), game.fame, game.members.length);
+    if (game.lastFansignDay > 0 && game.day - game.lastFansignDay < 7) {
+      showToast(`다음 팬사인회까지 ${7 - (game.day - game.lastFansignDay)}일 남았어요`);
+      return;
+    }
+    if (game.money < preview.cost) { showToast(`팬사인회 개최 비용 ${preview.cost}만원이 부족해요`); return; }
+    sound(sfx.fanfare);
+    const withFan = withFandomGain(game, preview.fandomGain);
+    setGame({
+      ...game,
+      money: game.money - preview.cost + preview.revenue,
+      totalEarned: game.totalEarned + preview.revenue,
+      fame: clamp(game.fame + preview.fameGain, 0, 3000),
+      fandom: withFan.fandom,
+      members: withFan.members.map((m) => ({
+        ...m,
+        fatigue: clamp(m.fatigue + preview.fatigue, 0, 100),
+        affection: clamp(m.affection + 3, 0, 100),
+      })),
+      lastFansignDay: game.day,
+      fansignCount: game.fansignCount + 1,
+      weekPromoDays: game.weekPromoDays + 1,
+      counters: bumpCounter(game, "fansign"),
+      log: [`팬사인회 개최! 팬 ${preview.attendees}명 참석 · 티켓 수익 +${preview.revenue}만원 (비용 -${preview.cost}만원) · 팀 팬덤 +${preview.fandomGain} · 인지도 +${preview.fameGain}`, ...game.log].slice(0, 40),
+    });
+    setPanel(null);
+    setResultMsg({
+      title: "팬사인회 대성공!",
+      body: `팬 ${preview.attendees}명이 찾아왔어요. 티켓 수익 +${preview.revenue}만원, 팀 팬덤 +${preview.fandomGain}, 인지도 +${preview.fameGain}. 멤버들은 조금 지쳤지만 팬들과 가까워졌어요.`,
+      ok: true,
+    });
+    startPerformance(10);
+  };
+
+  // 굿즈 제작: 재고를 쌓아두면 하루 진행 때 팀 팬덤 비례로 자동 판매된다
+  const produceMerch = (itemId: string) => {
+    const item = MERCH_ITEMS.find((i) => i.id === itemId);
+    if (!item) return;
+    if (!game.debuted) { showToast("굿즈 제작은 데뷔 후 가능해요"); return; }
+    if (game.money < item.cost) { showToast(`${item.label} 제작비 ${item.cost}만원이 부족해요`); return; }
+    sound(sfx.coin);
+    setGame({
+      ...game, money: game.money - item.cost,
+      merchStock: { ...game.merchStock, [item.id]: (game.merchStock[item.id] ?? 0) + item.batch },
+      counters: bumpCounter(game, "shop"), daily: bumpDaily(game, "shop"),
+      log: [`굿즈 제작: ${item.label} ${item.batch}개 (-${item.cost}만원) · 재고 ${(game.merchStock[item.id] ?? 0) + item.batch}개. 매일 팀 팬덤에 비례해 팔려요.`, ...game.log].slice(0, 40),
+    });
+    showToast(`${item.label} ${item.batch}개 제작 완료! 재고 ${(game.merchStock[item.id] ?? 0) + item.batch}개`);
   };
 
   const buyStaff = (key: "trainer" | "manager" | "promo") => {
@@ -1585,7 +1777,7 @@ ${rewardText}`, ok: result.score >= 50 });
     } else {
       const gain = 3 + marketing * 2;
       setGame({
-        ...game, lastManualPromoDay: game.day,
+        ...game, lastManualPromoDay: game.day, weekPromoDays: game.weekPromoDays + 2,
         fame: clamp(game.fame + 2 + marketing, 0, 3000),
         ...withFandomGain(game, gain),
         log: [`대표님이 멤버들과 동행 홍보를 했어요. 팀 팬덤 +${gain}${marketing > 0 ? ` (마케팅 실장 Lv.${marketing} 동행)` : ""}`, ...game.log].slice(0, 40),
@@ -1611,6 +1803,8 @@ ${rewardText}`, ok: result.score >= 50 });
     { id: "m_concert", label: "리듬 공연 5회", cur: game.totalConcerts, target: 5, reward: 120 },
     { id: "m_fanmeet", label: "팬미팅 3회", cur: game.fanMeetings, target: 3, reward: 120 },
     { id: "m_story", label: "스토리 4장 완료", cur: game.storyDone.length, target: 4, reward: 150 },
+    { id: "m_chart1", label: "주간 차트 1위", cur: game.chartHistory.filter((c) => c.rank === 1).length, target: 1, reward: 200 },
+    { id: "m_fansign2", label: "팬사인회 3회", cur: game.fansignCount, target: 3, reward: 150 },
   ];
   const claimMission = (id: string, reward: number) => {
     sound(sfx.coin);
@@ -1652,7 +1846,7 @@ ${rewardText}`, ok: result.score >= 50 });
       completedQuests: [...game.completedQuests, q.defId],
       trackedQuestId: game.trackedQuestId === questId ? null : game.trackedQuestId,
       members: q.category === "멤버 개인"
-        ? game.members.map((m) => m.id === q.memberId ? { ...m, loyalty: clamp(m.loyalty + 8, 0, 100) } : m)
+        ? game.members.map((m) => m.id === q.memberId ? { ...m, loyalty: clamp(m.loyalty + 8, 0, 100), affection: clamp(m.affection + 6, 0, 100) } : m)
         : game.members,
       log: [`퀘스트 완료: 「${q.title}」 보상 ${rewardTextOf(q.rewardMoney, q.rewardFame, q.rewardFandom)}${q.category === "멤버 개인" ? " · 충성도 +8" : ""}`, ...game.log].slice(0, 40),
     });
@@ -1923,6 +2117,7 @@ ${rewardText}`, ok: result.score >= 50 });
     decorate: "꾸미기",
     fun: "즐길거리",
     offers: "CF · 섭외 오퍼",
+    fandom: "팬덤 경제 · 차트/팬사인회/굿즈샵",
   };
   const timeLabel = night ? "밤" : timePhase < 0.38 ? "아침" : timePhase < 0.68 ? "낮" : "노을";
   const TimeIcon = timeLabel === "밤" ? Moon : timeLabel === "노을" ? Sunset : Sun;
@@ -2030,6 +2225,9 @@ ${rewardText}`, ok: result.score >= 50 });
               <li><b>스태프</b>: 처음엔 대표가 직접 동행 홍보해요. 매니저·마케팅 실장·트레이너를 섭외하면 자동화와 보너스가 붙고 월급이 나가요.</li>
               <li><b>하루의 흐름</b>: 밤에는 멤버가 숙소에서 자고, 아침이 되면 하루가 지나 스케줄·수익·납부가 처리돼요.</li>
               <li><b>경영</b>: 매월 임대료·공과금·월급·생활비 납부. 자산이 마이너스가 되면 게임오버예요.</li>
+              <li><b>멤버 애착</b>: 멤버마다 성격·관심사 기반 개인 스토리 3단계가 열려요. 선택으로 호감도·충성도·능력치·개인 팬덤이 변하고, 호감도가 높으면 연습 효율이 올라요.</li>
+              <li><b>팬덤 경제</b>: 데뷔 후 팬사인회(팀 팬덤 비례 수익, 7일 쿨다운)와 굿즈 제작/재고/일일 판매, 라이벌 주간 차트 대결(앨범·홍보·팬덤 증가로 순위·보상)이 열려요. 메뉴 → 팬덤에서 확인하세요.</li>
+              <li><b>곡 커스터마이징</b>: 앨범 발매 시 곡 제목과 장르 믹스(댄스/발라드/힙합)를 정해요. 멤버 강점·주간 트렌드와 맞으면 곡 평가 보너스가 붙어요.</li>
             </ul>
           </div>
           <button type="button" onClick={() => setScreen("title")} aria-label="타이틀로 돌아가기"
@@ -2227,7 +2425,7 @@ ${rewardText}`, ok: result.score >= 50 });
                 <p className="text-[12.5px] leading-tight font-bold">{objectiveText}</p>
                 {objectiveSub && (
                   <button type="button" aria-label={`${objectiveSub} · 퀘스트와 목표 열기`}
-                    onClick={() => setPanel(claimableQuest || trackedQuest ? "quest" : "goals")}
+                    onClick={() => setPanel(claimableQuest || trackedQuest ? "quest" : storyReadyMember ? "schedule" : "goals")}
                     className="mt-0.5 block max-w-full truncate text-left text-[11px] leading-tight font-bold text-[#ffd166] active:scale-95">
                     {objectiveSub}
                   </button>
@@ -2294,7 +2492,7 @@ ${rewardText}`, ok: result.score >= 50 });
                 onClick={() => { sound(sfx.pop); setMenuOpen(!menuOpen); }}
                 className="relative flex items-center gap-1 rounded-full bg-[#2b2430]/88 px-3 py-2 text-[12px] font-bold text-white shadow backdrop-blur-sm active:scale-95">
                 {menuOpen ? <X size={16} aria-hidden /> : <Menu size={16} aria-hidden />} 메뉴
-                {(nextChapter || claimableQuest || claimableGoal || game.offers.length > 0) && !menuOpen && <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-[#ffd166]" aria-hidden />}
+                {(nextChapter || claimableQuest || claimableGoal || game.offers.length > 0 || storyReadyMember) && !menuOpen && <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-[#ffd166]" aria-hidden />}
               </button>
               <button type="button" aria-label={`길거리 후보 탐색, ${candidateDistrict.label} ${candidateDistrict.cost}만원`}
                 onClick={() => { setMenuOpen(false); scout(); }}
@@ -2306,7 +2504,7 @@ ${rewardText}`, ok: result.score >= 50 });
                 <div className="pop-in grid w-[252px] grid-cols-3 gap-1.5 rounded-3xl bg-white/95 p-2 shadow-xl backdrop-blur-sm" role="group" aria-label="메뉴 항목">
                   {([
                     { key: "desk" as const, label: "경영", icon: ReceiptText, hot: false },
-                    { key: "schedule" as const, label: "스케줄", icon: Users, hot: false },
+                    { key: "schedule" as const, label: storyReadyMember ? "스케줄!" : "스케줄", icon: Users, hot: !!storyReadyMember },
                     { key: "stage" as const, label: "무대", icon: Crown, hot: false },
                     { key: "story" as const, label: nextChapter ? "스토리!" : "스토리", icon: BookOpen, hot: !!nextChapter },
                     { key: "minigame" as const, label: "미니게임", icon: Gamepad2, hot: false },
@@ -2318,6 +2516,7 @@ ${rewardText}`, ok: result.score >= 50 });
                     { key: "decorate" as const, label: "꾸미기", icon: Palette, hot: false },
                     { key: "fun" as const, label: "즐길거리", icon: PartyPopper, hot: false },
                     { key: "offers" as const, label: game.offers.length > 0 ? `섭외 ${game.offers.length}!` : "섭외", icon: Megaphone, hot: game.offers.length > 0 },
+                    { key: "fandom" as const, label: game.debuted && daysToChart(game.day) <= 1 ? "팬덤·차트!" : "팬덤", icon: Heart, hot: game.debuted && daysToChart(game.day) <= 1 },
                   ]).map(({ key, label, icon: Icon, hot }) => (
                     <button key={key} type="button" aria-label={`${label} 열기`}
                       onClick={() => { sound(sfx.pop); setMenuOpen(false); setPanel(key); }}
@@ -2394,7 +2593,8 @@ ${rewardText}`, ok: result.score >= 50 });
                     <DeskPanel game={game} nextBillTotal={nextBillTotal} onNextDay={nextDay} />
                   )}
                   {panel === "schedule" && (
-                    <SchedulePanel game={game} onSchedule={setSchedule} onCounsel={counsel} />
+                    <SchedulePanel game={game} onSchedule={setSchedule} onCounsel={counsel}
+                      onStory={(memberId) => { setPanel(null); setMemberStoryId(memberId); }} />
                   )}
                   {panel === "stage" && (
                     <StagePanel
@@ -2432,6 +2632,9 @@ ${rewardText}`, ok: result.score >= 50 });
                   )}
                   {panel === "offers" && (
                     <OffersPanel game={game} onAccept={acceptOffer} onDecline={declineOffer} onManualPromo={manualPromo} />
+                  )}
+                  {panel === "fandom" && (
+                    <FandomPanel game={game} onFansign={holdFansign} onProduce={produceMerch} />
                   )}
                   {panel === "company" && (
                     <CompanyPanel game={game} onStaff={buyStaff} onFacility={buyFacility}
@@ -2647,6 +2850,47 @@ ${rewardText}`, ok: result.score >= 50 });
           </div>
         )}
 
+        {memberStoryId && (() => {
+          const member = game.members.find((m) => m.id === memberStoryId);
+          if (!member) return null;
+          return (
+            <MemberStoryModal member={member} scene={storySceneFor(member, game.debuted)}
+              onChoose={chooseMemberStory} onClose={() => setMemberStoryId(null)} />
+          );
+        })()}
+
+        {chartNotice && (
+          <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#2b2430]/50 p-5 backdrop-blur-[2px]">
+            <div className="modal-in max-h-[92%] w-full max-w-[360px] overflow-y-auto rounded-[32px] bg-white p-5 shadow-2xl" role="dialog" aria-label={`주간 차트 ${chartNotice.week}주차 발표`}>
+              <p className="flex items-center justify-center gap-1.5 text-center font-display text-[13px] text-[#f59e0b]">
+                <Trophy size={16} aria-hidden /> 주간 차트 {chartNotice.week}주차 발표
+              </p>
+              <h2 className="mt-1 text-center font-display text-[26px]">
+                {game.groupName} {chartNotice.rank}위!
+              </h2>
+              <p className="text-center text-[13px] font-bold text-[#8a7a88]">
+                {chartNotice.score}점 · 앨범 {chartNotice.albumScore} · 홍보 {chartNotice.promoDays}일 · 팬덤 +{chartNotice.fandomGain} · 인지도 +{chartNotice.fameGain}
+              </p>
+              <ol className="mt-3 space-y-1.5" aria-label="주간 차트 순위">
+                {chartNotice.entries.map((entry) => (
+                  <li key={entry.name} className={`flex items-center gap-2.5 rounded-2xl px-3 py-2 ${entry.isPlayer ? "bg-[#fff0f4] ring-2 ring-[#ff5a76]" : "bg-[#fdf1e7]"}`}>
+                    <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full font-display text-[15px] text-white ${entry.rank === 1 ? "bg-[#f59e0b]" : "bg-[#8a7a88]"}`} aria-hidden>{entry.rank}</span>
+                    <span className="min-w-0 flex-1 truncate text-[14px] font-bold">{entry.name}{entry.isPlayer ? " (우리 팀)" : ""}</span>
+                    <span className="font-display text-[16px]">{entry.score}점</span>
+                  </li>
+                ))}
+              </ol>
+              <p className="mt-3 rounded-2xl bg-[#fff6ec] px-3 py-2 text-center text-[13.5px] font-bold text-[#7a5c3e]">
+                순위 보상 +{fmtMoney(chartNotice.rewardMoney)} · 인지도 +{chartNotice.rewardFame} · 팬덤 +{chartNotice.rewardFandom}
+              </p>
+              <button type="button" onClick={() => setChartNotice(null)} aria-label="차트 결과 확인"
+                className="mt-4 w-full rounded-full bg-gradient-to-r from-[#ff5a76] to-[#ff9e6b] py-3 font-display text-[16px] text-white active:scale-95">
+                확인했어요
+              </button>
+            </div>
+          </div>
+        )}
+
         {toast && (
           <div role="status" className="toast-in fixed bottom-44 left-1/2 z-40 max-w-[92vw] -translate-x-1/2 rounded-full bg-[#2b2430]/94 px-4 py-2 text-center text-[13px] font-bold text-white shadow-lg">
             {toast}
@@ -2815,6 +3059,7 @@ function DeskPanel({ game, nextBillTotal, onNextDay }: {
           <li>나이는 6개월마다 +1세. {DECLINE_AGE}세부터 매력·춤이 점진 하락하니 어린 연습생을 길게 키우는 전략도 유효해요.</li>
           <li>데뷔 후 앨범 점수·홍보·팬덤에 따라 인지도와 수익이 오르내려요. 라이벌 네온벨(인지도 {Math.floor(game.rivalFame)})과 경쟁해요.</li>
           <li>사업 방향: {STRATEGIES.find((x) => x.id === game.strategy)?.label} · 팬덤 {Math.floor(game.fandom)}({fandomLevel(game.fandom)}) · 시너지 {synergyList(game.members).length}개</li>
+          <li>팬덤 경제: 팬사인회 {game.fansignCount}회 · 굿즈 재고 {Object.values(game.merchStock).reduce((a, b) => a + b, 0)}개 · 주간 차트 발표까지 {daysToChart(game.day)}일 (메뉴 → 팬덤)</li>
         </ul>
         {game.bills.length > 0 && (
           <p className="mt-2 text-[12px] text-white/70">
@@ -2832,9 +3077,10 @@ function DeskPanel({ game, nextBillTotal, onNextDay }: {
   );
 }
 
-function SchedulePanel({ game, onSchedule, onCounsel }: {
+function SchedulePanel({ game, onSchedule, onCounsel, onStory }: {
   game: GameState; onSchedule: (memberId: string, schedule: Schedule) => void;
   onCounsel: (member: Member) => void;
+  onStory: (memberId: string) => void;
 }) {
   const synergies = synergyList(game.members);
   return (
@@ -2844,6 +3090,7 @@ function SchedulePanel({ game, onSchedule, onCounsel }: {
           ? "데뷔 후에는 연습으로 능력치가 미미하게만 올라요(연습생 때의 약 1/7). 대신 홍보 스케줄로 개인 팬덤지수가 오르고, 합산이 팀 팬덤지수가 돼요."
           : "연습생 때는 연습으로 능력치가 확 올라요. 수익과 팬덤은 없으니, 데뷔 전에 충분히 키워두는 게 공략이에요. 홍보는 인지도만 조금 올려요."}
         {" "}스케줄을 바꾸면 멤버가 실제로 그 장소로 걸어가서 행동하고, 밤에는 숙소에서 자요.
+        호감도가 높으면 연습 효율이 최대 +20%까지 오르고, 개인 스토리 3단계가 순서대로 열려요.
       </p>
       <div className="mb-2.5 rounded-2xl bg-[#fff0f4] px-3 py-2 text-[12.5px] text-[#a63a55]">
         <b>멤버 시너지 {synergies.length}개</b> — 연습 효과와 앨범 점수에 보너스가 붙어요.
@@ -2904,6 +3151,40 @@ function SchedulePanel({ game, onSchedule, onCounsel }: {
                 고민 상담
               </button>
             </div>
+            <div className="mt-2 flex items-center gap-1.5">
+              <Sparkles size={13} className="text-[#f59e0b]" aria-hidden />
+              <span className="w-10 text-[11px] font-bold text-[#8a7a88]">호감도</span>
+              <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#f6e8dd]" role="progressbar" aria-label={`${m.name} 호감도`} aria-valuenow={Math.round(m.affection)} aria-valuemin={0} aria-valuemax={100}>
+                <div className="h-full rounded-full bg-gradient-to-r from-[#ffd166] to-[#ff5a76]" style={{ width: `${m.affection}%` }} />
+              </div>
+              <span className="w-8 text-right text-[12px] font-bold text-[#8a7a88]">{Math.round(m.affection)}</span>
+              <span className="text-[11px] font-bold text-[#b97a0a]">{affectionLabel(m.affection)}</span>
+            </div>
+            {(() => {
+              const availability = storyAvailability(m, game);
+              return (
+                <div className={`mt-2 flex items-center gap-2 rounded-2xl px-3 py-2 ${availability.ready ? "bg-[#fff0f4]" : "bg-[#fdf1e7]"}`}>
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-1.5 text-[12.5px] font-bold text-[#5c4a58]">
+                      <BookOpen size={14} className="shrink-0 text-[#ff5a76]" aria-hidden />
+                      개인 스토리 {m.storyStage}/3 · {availability.label}
+                    </p>
+                    <p className="mt-0.5 text-[11.5px] text-[#8a7a88]">{availability.reason}</p>
+                    <div className="mt-1 flex gap-1" aria-hidden>
+                      {[0, 1, 2].map((i) => (
+                        <span key={i} className={`h-1.5 flex-1 rounded-full ${i < m.storyStage ? "bg-[#ff5a76]" : "bg-[#f0ddcf]"}`} />
+                      ))}
+                    </div>
+                  </div>
+                  {availability.ready && (
+                    <button type="button" onClick={() => onStory(m.id)} aria-label={`${m.name} 개인 스토리 이야기하기`}
+                      className="shrink-0 rounded-full bg-gradient-to-r from-[#ff5a76] to-[#ff9e6b] px-3.5 py-2 font-display text-[13.5px] text-white shadow active:scale-95">
+                      이야기하기
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             <div className="mt-2 grid grid-cols-5 gap-1" role="group" aria-label={`${m.name} 스케줄`}>
               {SCHEDULES.map(({ key, label, icon: Icon, color }) => {
                 const active = m.schedule === key;
@@ -2934,10 +3215,20 @@ function StagePanel({ game, alb, incomeToday, debutReady, albumCooldown, groupDr
   groupDraft: string;
   setGroupDraft: (v: string) => void;
   onDebut: () => void;
-  onRelease: (key: string) => void;
+  onRelease: (key: string, title: string, mix: GenreMix) => void;
   performing: boolean;
   onTogglePerformance: () => void;
 }) {
+  const [selectedConcept, setSelectedConcept] = useState("dance");
+  const [titleDraft, setTitleDraft] = useState("");
+  const [mix, setMix] = useState<GenreMix>({ dance: 50, ballad: 30, hiphop: 20 });
+  const concept = ALBUM_CONCEPTS.find((c) => c.key === selectedConcept) ?? ALBUM_CONCEPTS[0]!;
+  const avgOf = (k: "vocal" | "dance" | "charm") =>
+    game.members.reduce((sum, m) => sum + m[k], 0) / Math.max(1, game.members.length);
+  const conceptWeighted = avgOf("vocal") * concept.w.vocal + avgOf("dance") * concept.w.dance + avgOf("charm") * concept.w.charm;
+  const bonusPreview = genreBonus(mix, { vocal: avgOf("vocal"), dance: avgOf("dance"), charm: avgOf("charm") }, conceptWeighted, game.day);
+  const normalizedMix = normalizeMix(mix);
+  const trend = trendingGenre(game.day);
   return (
     <div>
       <div className="flex items-end justify-center gap-1 rounded-[24px] bg-gradient-to-b from-[#2b2430] via-[#4a2c4d] to-[#7a3b5e] px-3 pt-3 pb-2.5">
@@ -3022,16 +3313,17 @@ function StagePanel({ game, alb, incomeToday, debutReady, albumCooldown, groupDr
               라이벌 네온벨 인지도 {Math.floor(game.rivalFame)} vs 우리 {Math.floor(game.fame)}.
               {albumCooldown && <b className="text-[#e5484d]"> 다음 발매까지 {14 - (game.day - game.lastAlbumDay)}일 남았어요.</b>}
             </p>
-            <div className="mt-2.5 flex flex-col gap-2">
+            <div className="mt-2.5 flex flex-col gap-2" role="group" aria-label="앨범 컨셉 선택">
               {ALBUM_CONCEPTS.map((c) => (
-                <button key={c.key} type="button" onClick={() => onRelease(c.key)} disabled={albumCooldown}
-                  aria-label={`${c.label} 앨범 발매, 제작비 ${c.cost}만원`}
-                  className="flex items-center gap-3 rounded-3xl border-2 border-[#f0ddcf] bg-[#fffaf3] px-3.5 py-3 text-left transition active:scale-[0.98] disabled:opacity-45">
+                <button key={c.key} type="button" onClick={() => setSelectedConcept(c.key)}
+                  aria-pressed={selectedConcept === c.key}
+                  aria-label={`${c.label} 컨셉 선택, 제작비 ${c.cost}만원`}
+                  className={`flex items-center gap-3 rounded-3xl border-2 px-3.5 py-3 text-left transition active:scale-[0.98] ${selectedConcept === c.key ? "border-[#ff5a76] bg-[#fff0f4]" : "border-[#f0ddcf] bg-[#fffaf3]"}`}>
                   <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white" style={{ background: c.color }}>
                     <Disc3 size={22} aria-hidden />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block font-display text-[15px]">{c.label}</span>
+                    <span className="block font-display text-[15px]">{c.label}{selectedConcept === c.key ? " · 선택됨" : ""}</span>
                     <span className="block text-[12px] text-[#8a7a88]">{c.desc} · 곡 평가 {c.songMin}~{c.songMax}점 · 보컬{Math.round(c.w.vocal * 100)}/춤{Math.round(c.w.dance * 100)}/매력{Math.round(c.w.charm * 100)}</span>
                     <span className="block text-[11.5px] font-bold text-[#7c5cff]">안무: {c.choreo.map((i) => DANCE_PATTERNS[i]).join(" → ")}</span>
                   </span>
@@ -3039,12 +3331,76 @@ function StagePanel({ game, alb, incomeToday, debutReady, albumCooldown, groupDr
                 </button>
               ))}
             </div>
+
+            <div className="mt-3 rounded-3xl bg-[#fdf1e7] p-3.5">
+              <h4 className="flex items-center gap-1.5 font-display text-[15px]">
+                <Music size={17} className="text-[#ff5a76]" aria-hidden /> 곡 커스터마이징
+              </h4>
+              <label className="mt-2 block text-[12px] font-bold text-[#8a7a88]" htmlFor="album-title">
+                곡 제목 (비워두면 자동 제목)
+              </label>
+              <input id="album-title" value={titleDraft} maxLength={20}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                placeholder={TITLE_SUGGESTIONS[game.albums.length % TITLE_SUGGESTIONS.length]}
+                className="mt-1 w-full rounded-full border-2 border-[#f0ddcf] bg-white px-4 py-2.5 text-center font-display text-[16px] outline-none focus:border-[#ff5a76]"
+                aria-label="앨범 곡 제목 입력" />
+              <div className="mt-1.5 flex flex-wrap justify-center gap-1.5" role="group" aria-label="곡 제목 추천">
+                {TITLE_SUGGESTIONS.slice(game.albums.length % 4, (game.albums.length % 4) + 4).map((t) => (
+                  <button key={t} type="button" onClick={() => setTitleDraft(t)} aria-label={`곡 제목 ${t} 선택`}
+                    className={`rounded-full px-2.5 py-1 text-[12px] font-bold active:scale-95 ${titleDraft === t ? "bg-[#ff5a76] text-white" : "bg-white text-[#8a7a88] shadow-sm"}`}>
+                    {t}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-3 text-[12px] font-bold text-[#8a7a88]">
+                장르 믹스 · 이번 주 트렌드는 <b className="text-[#e5484d]">{GENRES.find((g) => g.key === trend)?.label}</b>
+                (주력 장르가 트렌드면 곡 평가 +4)
+              </p>
+              <div className="mt-1.5 flex h-3 overflow-hidden rounded-full" aria-hidden>
+                {GENRES.map((g) => (
+                  <span key={g.key} style={{ width: `${normalizedMix[g.key] * 100}%`, background: g.color }} />
+                ))}
+              </div>
+              <div className="mt-2 space-y-2">
+                {GENRES.map((g) => (
+                  <div key={g.key} className="flex items-center gap-2">
+                    <span className="w-14 shrink-0 text-[12.5px] font-bold" style={{ color: g.color }}>
+                      {g.label} {Math.round(normalizedMix[g.key] * 100)}%
+                    </span>
+                    <input type="range" min={0} max={100} step={5} value={mix[g.key]}
+                      aria-label={`${g.label} 장르 비율`}
+                      onChange={(e) => setMix({ ...mix, [g.key]: Number(e.target.value) })}
+                      className="min-w-0 flex-1 accent-[#ff5a76]" />
+                    <span className="hidden w-36 shrink-0 text-[11px] text-[#8a7a88] min-[420px]:block">{g.desc}</span>
+                  </div>
+                ))}
+              </div>
+              <p className="mt-2 rounded-2xl bg-white px-3 py-2 text-[12.5px] font-bold text-[#5c4a58]">
+                예상 장르 보너스 <b className={bonusPreview.total >= 0 ? "text-[#2bb3a3]" : "text-[#e5484d]"}>
+                  {bonusPreview.total >= 0 ? "+" : ""}{bonusPreview.total}점</b>
+                {" "}(멤버 강점 적합 {bonusPreview.fit >= 0 ? "+" : ""}{bonusPreview.fit}
+                {bonusPreview.trend > 0 ? " · 트렌드 +4" : ""}) · 주력 {GENRES.find((g) => g.key === bonusPreview.dominant)?.label}
+                <span className="block text-[11.5px] font-bold text-[#8a7a88]">
+                  댄스 비중은 인지도 반응, 발라드 비중은 팬덤 반응을 키우고, 힙합 비중은 곡 평가 변동폭을 키워요.
+                </span>
+              </p>
+              <button type="button" onClick={() => onRelease(selectedConcept, titleDraft, mix)}
+                disabled={albumCooldown || game.money < concept.cost}
+                aria-label={`${concept.label} 앨범 발매하기, 제작비 ${concept.cost}만원`}
+                className="mt-3 w-full rounded-full bg-gradient-to-r from-[#ff5a76] to-[#ff9e6b] py-3 font-display text-[16px] text-white shadow active:scale-95 disabled:opacity-45">
+                {albumCooldown ? `다음 앨범까지 ${14 - (game.day - game.lastAlbumDay)}일`
+                  : game.money < concept.cost ? `제작비 ${concept.cost}만원 부족`
+                  : `「${titleDraft.trim() || TITLE_SUGGESTIONS[game.albums.length % TITLE_SUGGESTIONS.length]}」 발매하기 (${concept.cost}만원)`}
+              </button>
+            </div>
             {game.albums.length > 0 && (
               <ul className="mt-3 space-y-1.5">
                 {[...game.albums].reverse().slice(0, 5).map((a, i) => (
                   <li key={i} className="rounded-2xl bg-[#fdf1e7] px-3 py-2 text-[12.5px] text-[#5c4a58]">
                     <b>「{a.title}」</b> {a.concept} · {dateLabel(a.day)} · 앨범 점수 <b className="text-[#e5484d]">{a.score}</b>
-                    (능력 {a.statScore} + 곡 {a.songScore})<br />{a.review}
+                    (능력 {a.statScore} + 곡 {a.songScore})
+                    {a.genreMix && <> · 댄스 {Math.round(a.genreMix.dance * 100)}%/발라드 {Math.round(a.genreMix.ballad * 100)}%/힙합 {Math.round(a.genreMix.hiphop * 100)}%</>}
+                    <br />{a.review}
                   </li>
                 ))}
               </ul>

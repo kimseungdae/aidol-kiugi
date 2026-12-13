@@ -67,6 +67,10 @@ export const GOAL_DEFS: GoalDef[] = [
   { id: "l_fandom", tier: "장기", label: "팬덤 500 달성", desc: "독립 레전드 엔딩의 핵심이에요.", metric: "fandom", target: 500, rewardMoney: 400, rewardFame: 20, rewardFandom: 0, period: "once" },
   { id: "l_cards", tier: "장기", label: "포토카드 10종 수집", desc: "포토존·상점·미니게임으로 모아요.", metric: "cards", target: 10, rewardMoney: 250, rewardFame: 15, rewardFandom: 30, period: "once" },
   { id: "l_endings", tier: "장기", label: "엔딩 2종 달성", desc: "도감에서 엔딩 조건을 확인하세요.", metric: "endings", target: 2, rewardMoney: 350, rewardFame: 25, rewardFandom: 25, period: "once" },
+  { id: "m_chart", tier: "중기", label: "주간 차트 1위 달성", desc: "앨범·홍보·팬덤 증가로 라이벌을 이기세요. 팬덤 메뉴에서 예상 순위를 봐요.", metric: "chart_wins", target: 1, rewardMoney: 200, rewardFame: 20, rewardFandom: 30, period: "once" },
+  { id: "m_fansign", tier: "중기", label: "팬사인회 2회 개최", desc: "팬덤 메뉴에서 팬사인회를 열어요. 팀 팬덤이 클수록 참석 팬이 많아요.", metric: "fansigns", target: 2, rewardMoney: 120, rewardFame: 10, rewardFandom: 20, period: "once" },
+  { id: "m_stories", tier: "중기", label: "멤버 개인 스토리 3단계 진행", desc: "스케줄 메뉴 멤버 카드에서 개인 스토리를 진행해 호감도를 올려요.", metric: "stories", target: 3, rewardMoney: 100, rewardFame: 0, rewardFandom: 15, period: "once" },
+  { id: "l_merch", tier: "장기", label: "굿즈 100개 판매", desc: "굿즈샵에서 제작한 재고가 매일 팔려요. 팬덤이 클수록 수요가 늘어요.", metric: "merch_sold", target: 100, rewardMoney: 300, rewardFame: 15, rewardFandom: 40, period: "once" },
 ];
 
 // ---------- 꾸미기 카탈로그 ----------

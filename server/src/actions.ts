@@ -32,10 +32,14 @@ const memberSchema = candidateSchema.extend({
   loyalty: z.number().min(0).max(100).optional(),
   // 본격 개편 (v6) — 개인 팬덤지수(레벨), 데뷔 전에는 0
   fandom: z.number().min(0).max(100000).optional(),
+  // 팬덤 경제+멤버 애착 증분 (v7) — 호감도/개인 스토리 진행, 구 세이브 마이그레이션 위해 optional
+  affection: z.number().min(0).max(100).optional(),
+  storyStage: z.number().int().min(0).max(3).optional(),
+  storyLastDay: z.number().int().min(0).max(100000).optional(),
 });
 
 const stateSchema = z.object({
-  version: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6)]),
+  version: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7)]),
   money: z.number().min(-1e7).max(1e9),
   day: z.number().int().min(1).max(100000),
   fame: z.number().min(0).max(100000),
@@ -61,6 +65,10 @@ const stateSchema = z.object({
         songScore: z.number().min(0).max(300),
         day: z.number().int().min(1),
         review: z.string().max(200),
+        // 곡 커스터마이징 (v7) — 장르 믹스 비율(0~1), 구 앨범에는 없음
+        genreMix: z.object({
+          dance: z.number().min(0).max(1), ballad: z.number().min(0).max(1), hiphop: z.number().min(0).max(1),
+        }).optional(),
       }),
     )
     .max(100),
@@ -163,6 +171,28 @@ const stateSchema = z.object({
     createdDay: z.number().int().min(1), expiresDay: z.number().int().min(1),
   })).max(12).optional(),
   lastManualPromoDay: z.number().int().min(0).max(100000).optional(),
+  // 팬덤 경제 증분 (v7) — 굿즈 재고/팬사인회/주간 차트, 구 세이브 마이그레이션 위해 optional
+  merchStock: z.record(z.string().max(40), z.number().int().min(0).max(100000)).optional(),
+  lastFansignDay: z.number().int().min(0).max(100000).optional(),
+  fansignCount: z.number().int().min(0).max(100000).optional(),
+  chartHistory: z.array(z.object({
+    week: z.number().int().min(1), day: z.number().int().min(1),
+    rank: z.number().int().min(1).max(10), score: z.number().min(0).max(100000),
+    entries: z.array(z.object({
+      name: z.string().max(30), score: z.number().min(0).max(100000),
+      rank: z.number().int().min(1).max(10), isPlayer: z.boolean(),
+    })).max(10),
+    rewardMoney: z.number().min(0).max(100000), rewardFame: z.number().min(0).max(1000),
+    rewardFandom: z.number().min(0).max(1000), albumScore: z.number().min(0).max(100000),
+    promoDays: z.number().min(0).max(1000), fandomGain: z.number().min(0).max(100000),
+    fameGain: z.number().min(0).max(100000),
+  })).max(60).optional(),
+  chartWeekStartDay: z.number().int().min(1).max(100000).optional(),
+  chartBaseline: z.object({
+    fame: z.number().min(0).max(100000), fandom: z.number().min(0).max(100000),
+    albums: z.number().int().min(0).max(1000),
+  }).optional(),
+  weekPromoDays: z.number().min(0).max(1000).optional(),
 });
 
 export const Actions = {
