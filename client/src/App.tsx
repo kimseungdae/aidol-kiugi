@@ -4,7 +4,7 @@ import { OneScreen } from "@hatch/space-sdk/client";
 import {
 BedDouble, BookOpen, Building2, CalendarDays, ChartLine, Cloud, CloudRain, CloudSnow, Crown, Disc3, Footprints,
 Gamepad2, Gift, Heart, Map as MapIcon, Megaphone, Menu, Mic, Moon, Music, Palette, PartyPopper, ReceiptText, RotateCcw, ScrollText, Search, Shirt, Sparkles, Star, Sun, Sunset, Target,
-MessageCircle, Play, Square, TrendingDown, TrendingUp, TriangleAlert, Trophy, Users, Volume2, VolumeX, Wallet, X,
+MessageCircle, Play, Square, TrendingDown, TrendingUp, TriangleAlert, Trophy, Tv, Users, Volume2, VolumeX, Wallet, X,
 type LucideIcon,
 } from "lucide-react";
 import {
@@ -25,7 +25,14 @@ FandomPanel, GENRES, MemberStoryModal, MERCH_ITEMS, TITLE_SUGGESTIONS,
 affectionLabel, daysToChart, fansignPreview, genreBonus, normalizeMix,
 settleChart, simulateMerchSales, storyAvailability, storySceneFor, trendingGenre,
 type ChartBaseline, type ChartResult, type GenreMix, type StoryChoice
-} from "./fandom";
+ } from "./fandom";
+import {
+BroadcastPanel, CfShootModal, TalkShowModal, TourEventModal,
+TALKSHOW_COOLDOWN, TALKSHOW_FATIGUE, TOUR_COOLDOWN,
+tourPreview, tourRegionOf,
+type CfBillboard, type CfShootResult, type TalkShowResult,
+type TourChoice, type TourRecord, type TourRegionId,
+} from "./broadcast";
 
 // ---------- types ----------
 type Schedule = "vocal" | "dance" | "charm" | "rest" | "promo";
@@ -69,7 +76,7 @@ interface Album {
   genreMix?: GenreMix; // 곡 커스터마이징 장르 비율 (댄스/발라드/힙합)
 }
 interface GameState {
-  version: 7; money: number; day: number; fame: number; debuted: boolean; groupName: string;
+  version: 8; money: number; day: number; fame: number; debuted: boolean; groupName: string;
   members: Member[]; candidate: Candidate | null;
   negotiation: Negotiation | null;
   albums: Album[]; history: { day: number; fame: number; income: number }[];
@@ -104,6 +111,11 @@ interface GameState {
   lastFansignDay: number; fansignCount: number;
   chartHistory: ChartResult[]; // 라이벌 주간 차트 결과
   chartWeekStartDay: number; chartBaseline: ChartBaseline; weekPromoDays: number;
+  // 방송·CF·투어 증분 (v8)
+  lastTalkShowDay: number; talkShowCount: number;
+  cfBillboard: CfBillboard | null; cfShootCount: number;
+  lastTourDay: number; tourCount: number; tourHistory: TourRecord[];
+  tourRegionFandom: { busan: number; jeju: number };
 }
 
 // ---------- constants (기획 수치) ----------
@@ -441,7 +453,7 @@ function defaultState(): GameState {
     affection: 45, storyStage: 0, storyLastDay: 0,
   };
   return {
-    version: 7, money: START_MONEY, day: 1, fame: 0, debuted: false, groupName: "새벽별",
+    version: 8, money: START_MONEY, day: 1, fame: 0, debuted: false, groupName: "새벽별",
     members: [first], candidate: null, negotiation: null,
     albums: [], history: [{ day: 1, fame: 0, income: 0 }], bills: [],
     log: ["반지하 연습실에서 기획사를 시작했어요. 일반인을 캐스팅해 연습생으로 키우고, 데뷔시켜 팬덤을 쌓아 더 큰 건물로 이사하세요!"],
@@ -466,6 +478,10 @@ function defaultState(): GameState {
     merchStock: {}, lastFansignDay: 0, fansignCount: 0,
     chartHistory: [], chartWeekStartDay: 1,
     chartBaseline: { fame: 0, fandom: 0, albums: 0 }, weekPromoDays: 0,
+    lastTalkShowDay: 0, talkShowCount: 0,
+    cfBillboard: null, cfShootCount: 0,
+    lastTourDay: 0, tourCount: 0, tourHistory: [],
+    tourRegionFandom: { busan: 0, jeju: 0 },
   };
 }
 
@@ -499,7 +515,7 @@ function migrateState(raw: unknown): GameState {
       }
     : null;
   return {
-    ...base, ...r, version: 7,
+    ...base, ...r, version: 8,
     members,
     fandom: members.reduce((sum, m) => sum + m.fandom, 0),
     building: r.building ?? 1,
@@ -534,6 +550,15 @@ function migrateState(raw: unknown): GameState {
       albums: (r.albums ?? []).length,
     },
     weekPromoDays: r.weekPromoDays ?? 0,
+    // 방송·CF·투어 (v8): 구 세이브는 기본값으로 시작, 진행 중 오퍼/팬덤/건물/스태프는 그대로 유지
+    lastTalkShowDay: r.lastTalkShowDay ?? 0,
+    talkShowCount: r.talkShowCount ?? 0,
+    cfBillboard: r.cfBillboard && r.cfBillboard.endDay >= (r.day ?? base.day) ? r.cfBillboard : null,
+    cfShootCount: r.cfShootCount ?? 0,
+    lastTourDay: r.lastTourDay ?? 0,
+    tourCount: r.tourCount ?? 0,
+    tourHistory: r.tourHistory ?? [],
+    tourRegionFandom: { busan: r.tourRegionFandom?.busan ?? 0, jeju: r.tourRegionFandom?.jeju ?? 0 },
   };
 }
 
@@ -876,6 +901,11 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
         g.members = fanGain.members;
       }
     }
+    // CF 광고판: 걸려 있는 동안 모델 개인 팬덤이 매일 조금씩 오르고, 기간이 지나면 내려간다
+    if (g.cfBillboard) {
+      const model = g.members.find((m) => m.id === g.cfBillboard!.memberId);
+      if (model) model.fandom = clamp(model.fandom + 0.4, 0, 100000);
+    }
     g.fandom = teamFandom(g);
     g.rivalFame = clamp(g.rivalFame + rand(0.15, 0.75) + (g.day > 120 ? 0.35 : 0), 0, 3000);
     if (g.debuted && g.fame > g.rivalFame && !g.trophies.includes("라이벌 추월")) {
@@ -890,6 +920,10 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
     g.history = [...g.history.slice(-119), { day: g.day, fame: Math.round(g.fame * 10) / 10, income }];
 
     g.day += 1;
+    if (g.cfBillboard && g.day > g.cfBillboard.endDay) {
+      events.push(`${g.cfBillboard.brand} CF 광고판이 기간 만료로 내려갔어요. (모델 ${g.cfBillboard.memberName})`);
+      g.cfBillboard = null;
+    }
 
     // CF/섭외 오퍼: 개인 팬덤이 높을수록 자주 들어오고, 마케팅 실장·건물이 확률을, 매니저가 단가를 올린다
     g.offers = g.offers.filter((o) => o.expiresDay >= g.day);
@@ -1080,7 +1114,7 @@ function FameChart({ history }: { history: GameState["history"] }) {
 }
 
 // ---------- app: 3D 맵 탐험 + 패널 UI ----------
-type Panel = "desk" | "schedule" | "stage" | "candidate" | "negotiation" | "story" | "minigame" | "map" | "collection" | "company" | "quest" | "goals" | "decorate" | "fun" | "offers" | "fandom" | null;
+type Panel = "desk" | "schedule" | "stage" | "candidate" | "negotiation" | "story" | "minigame" | "map" | "collection" | "company" | "quest" | "goals" | "decorate" | "fun" | "offers" | "fandom" | "broadcast" | null;
 type MiniKind = "rhythm" | "vocal" | "fan" | "memory";
 type Weather = "sunny" | "cloudy" | "rain" | "snow";
 
@@ -1130,6 +1164,10 @@ export function App() {
   const [funTab, setFunTab] = useState<FunTab>("game");
   const [memberStoryId, setMemberStoryId] = useState<string | null>(null);
   const [chartNotice, setChartNotice] = useState<ChartResult | null>(null);
+  // 방송·CF·투어 모달 상태
+  const [talkShowMemberId, setTalkShowMemberId] = useState<string | null>(null);
+  const [cfShootOfferId, setCfShootOfferId] = useState<string | null>(null);
+  const [tourPending, setTourPending] = useState<TourRegionId | null>(null);
   const [funNonce, setFunNonce] = useState(0);
   const toastTimer = useRef<number | undefined>(undefined);
   const teleportSeq = useRef(0);
@@ -1258,7 +1296,7 @@ export function App() {
   const incomeToday = dailyIncome(game);
   const debutReady = game.members.length >= 2 && avgStat(game.members) >= DEBUT_AVG_STAT;
   const albumCooldown = game.lastAlbumDay > 0 && game.day - game.lastAlbumDay < 14;
-  const paused = panel !== null || billNotice !== null || confirmReset || confirmScout !== null || game.gameOver || resultMsg !== null || reveal !== null || storyScene !== null || eventModal !== null || miniGame !== null || audition !== null || npcTalk !== null || endingModal !== null || memberStoryId !== null || chartNotice !== null;
+  const paused = panel !== null || billNotice !== null || confirmReset || confirmScout !== null || game.gameOver || resultMsg !== null || reveal !== null || storyScene !== null || eventModal !== null || miniGame !== null || audition !== null || npcTalk !== null || endingModal !== null || memberStoryId !== null || chartNotice !== null || talkShowMemberId !== null || cfShootOfferId !== null || tourPending !== null;
   startedRef.current = started;
   pausedRef.current = paused;
   const night = isNightPhase(timePhase);
@@ -1571,6 +1609,7 @@ export function App() {
     setPanel(null);
     setMiniMemberId(fresh.members[0]?.id ?? "");
     setStoryScene(null); setEventModal(null); setEndingModal(null);
+    setTalkShowMemberId(null); setCfShootOfferId(null); setTourPending(null); setChartNotice(null);
     setConfirmReset(false);
     setConfirmNewStart(false);
     setConfirmScout(null);
@@ -1894,6 +1933,15 @@ ${rewardText}`, ok: result.score >= 50 });
   const acceptOffer = (offerId: string) => {
     const offer = game.offers.find((o) => o.id === offerId);
     if (!offer) return;
+    // CF 촬영 오퍼는 즉시 돈이 들어오지 않고 촬영 미니게임(포즈+셔터 타이밍)을 거친다.
+    // 예능/화보/라디오 등 비CF 오퍼는 기존 흐름 그대로 수락 즉시 완료된다.
+    if (offer.kind === "CF 촬영") {
+      sound(sfx.pop);
+      setPanel(null);
+      setCfShootOfferId(offerId);
+      showToast(`${offer.memberName} ${offer.brand} CF 촬영장으로 이동해요`);
+      return;
+    }
     sound(sfx.coin);
     const withFan = withFandomGain(game, offer.fandomGain, offer.memberId);
     setGame({
@@ -1912,6 +1960,231 @@ ${rewardText}`, ok: result.score >= 50 });
     const offer = game.offers.find((o) => o.id === offerId);
     setGame({ ...game, offers: game.offers.filter((o) => o.id !== offerId) });
     if (offer) showToast(`${offer.memberName} ${offer.kind} 섭외를 거절했어요`);
+  };
+
+  // ---------- 방송 토크쇼 ----------
+  const startTalkShow = (memberId: string) => {
+    const member = game.members.find((m) => m.id === memberId);
+    if (!member) return;
+    if (!game.debuted) { showToast("토크쇼는 데뷔한 멤버만 출연할 수 있어요"); return; }
+    if (game.lastTalkShowDay > 0 && game.day - game.lastTalkShowDay < TALKSHOW_COOLDOWN) {
+      showToast(`다음 토크쇼 섭외까지 ${TALKSHOW_COOLDOWN - (game.day - game.lastTalkShowDay)}일 남았어요`);
+      return;
+    }
+    if (member.fatigue >= 85) { showToast(`${member.name} 피로가 너무 쌓였어요. 휴식 스케줄로 회복시켜 주세요`); return; }
+    sound(sfx.pop);
+    setPanel(null);
+    setTeleport({ x: 13, z: 19.2, nonce: ++teleportSeq.current });
+    setTalkShowMemberId(memberId);
+  };
+  const finishTalkShow = (result: TalkShowResult) => {
+    const member = game.members.find((m) => m.id === talkShowMemberId);
+    setTalkShowMemberId(null);
+    if (!member) return;
+    const { score, tier } = result;
+    const fee = tier === "밈" ? Math.round(score * 0.2) : Math.round(15 + score * 0.7);
+    const fameGain = tier === "대박" ? Math.round(16 + score / 5)
+      : tier === "호평" ? Math.round(9 + score / 8)
+      : tier === "무난" ? 5 : 3;
+    const fandomGain = tier === "대박" ? Math.round(14 + score * 0.25)
+      : tier === "호평" ? Math.round(8 + score * 0.18)
+      : tier === "무난" ? Math.round(4 + score * 0.08) : 3;
+    const fatigueGain = TALKSHOW_FATIGUE + (tier === "밈" ? 6 : 0);
+    const affectionGain: number = tier === "대박" ? 4 : tier === "호평" ? 3 : tier === "무난" ? 1 : -2;
+    sound(tier === "대박" || tier === "호평" ? sfx.fanfare : tier === "무난" ? sfx.pop : sfx.bad);
+    const withFan = withFandomGain(game, fandomGain, member.id);
+    setGame({
+      ...game,
+      money: game.money + fee, totalEarned: game.totalEarned + fee,
+      fame: clamp(game.fame + fameGain, 0, 3000),
+      fandom: withFan.fandom,
+      members: withFan.members.map((m) => m.id === member.id ? {
+        ...m,
+        fatigue: clamp(m.fatigue + fatigueGain, 0, 100),
+        affection: clamp(m.affection + affectionGain, 0, 100),
+      } : m),
+      lastTalkShowDay: game.day, talkShowCount: game.talkShowCount + 1,
+      weekPromoDays: game.weekPromoDays + 2,
+      counters: bumpCounter(game, "talkshow"),
+      log: [`${member.name} 토크쇼 출연 ${score}점 (${tier}) — ${result.detail} 출연료 +${fee}만원 · 인지도 +${fameGain} · ${member.name} 개인 팬덤 +${fandomGain} · 피로 +${fatigueGain}`, ...game.log].slice(0, 40),
+    });
+    setResultMsg({
+      title: `토크쇼 ${tier}! ${score}점`,
+      body: `${result.detail}\n출연료 +${fee}만원 · 인지도 +${fameGain} · ${member.name} 개인 팬덤 +${fandomGain} · 피로 +${fatigueGain}${affectionGain !== 0 ? ` · 호감도 ${affectionGain > 0 ? "+" : ""}${affectionGain}` : ""}\n다음 토크쇼는 ${TALKSHOW_COOLDOWN}일 뒤에 섭외가 와요.`,
+      ok: tier !== "밈",
+    });
+    if (tier === "대박") startPerformance(10);
+  };
+
+  // ---------- CF 촬영 완료: 보수 배율 + 광고판 게시 ----------
+  const finishCfShoot = (result: CfShootResult) => {
+    const offer = game.offers.find((o) => o.id === cfShootOfferId);
+    const member = offer ? game.members.find((m) => m.id === offer.memberId) : undefined;
+    setCfShootOfferId(null);
+    if (!offer || !member) return;
+    const reward = Math.round(offer.reward * result.mult);
+    const fandomGain = Math.round(offer.fandomGain * result.fandomMult) + (result.grade === "S" ? 8 : result.grade === "A" ? 4 : 0);
+    const fameGain = Math.round(offer.fameGain * (0.7 + result.mult * 0.5));
+    const replaced = game.cfBillboard && game.cfBillboard.endDay >= game.day ? game.cfBillboard : null;
+    sound(result.grade === "S" || result.grade === "A" ? sfx.fanfare : sfx.coin);
+    const withFan = withFandomGain(game, fandomGain, member.id);
+    setGame({
+      ...game,
+      money: game.money + reward, totalEarned: game.totalEarned + reward,
+      fame: clamp(game.fame + fameGain, 0, 3000),
+      fandom: withFan.fandom,
+      members: withFan.members.map((m) => m.id === member.id
+        ? { ...m, fatigue: clamp(m.fatigue + offer.fatigue, 0, 100) } : m),
+      offers: game.offers.filter((o) => o.id !== offer.id),
+      cfBillboard: {
+        memberId: member.id, memberName: member.name, brand: offer.brand,
+        grade: result.grade, score: result.score,
+        startDay: game.day, endDay: game.day + result.billboardDays - 1,
+        hair: member.look.hair, outfit: member.look.outfit, skin: member.look.skin,
+      },
+      cfShootCount: game.cfShootCount + 1,
+      weekPromoDays: game.weekPromoDays + 1,
+      counters: bumpCounter(game, "cf_shoot"),
+      log: [`${member.name} ${offer.brand} CF 촬영 ${result.score}점 ${result.grade}등급! 보수 ${offer.reward}만원 ×${result.mult} = +${reward}만원 · 개인 팬덤 +${fandomGain} · 거리 광고판에 ${result.billboardDays}일간 게시${replaced ? ` (기존 ${replaced.brand} 광고 교체)` : ""}`, ...game.log].slice(0, 40),
+    });
+    setResultMsg({
+      title: `CF 촬영 ${result.grade}등급! ${result.score}점`,
+      body: `${offer.brand} CF 완성! 보수 ${offer.reward}만원 ×${result.mult} = +${reward}만원, ${member.name} 개인 팬덤 +${fandomGain}, 인지도 +${fameGain}.\n완성된 광고가 거리 포스터 보드 광고판에 ${result.billboardDays}일간 걸려요. 걸려 있는 동안 ${member.name} 개인 팬덤이 매일 조금씩 올라요. 메뉴 → 방송·투어 → CF 광고판에서 확인하세요.`,
+      ok: result.grade !== "C",
+    });
+    showToast(`${offer.brand} CF 광고가 거리 광고판에 걸렸어요! (${result.billboardDays}일)`);
+  };
+  const goBillboard = () => {
+    sound(sfx.pop);
+    setPanel(null);
+    setTeleport({ x: 14, z: 6.4, nonce: ++teleportSeq.current });
+    showToast(game.cfBillboard
+      ? `거리 광고판: ${game.cfBillboard.brand} × ${game.cfBillboard.memberName} (${game.cfBillboard.endDay - game.day + 1}일 남음)`
+      : "여기가 CF 광고판(포스터 보드)이에요. CF 촬영을 마치면 광고가 걸려요");
+  };
+
+  // ---------- 부산·제주 투어 ----------
+  const startTour = (regionId: TourRegionId) => {
+    const region = tourRegionOf(regionId);
+    const preview = tourPreview(region, {
+      teamFandom: teamFandom(game), fame: game.fame,
+      manager: game.staff.manager, regionFandom: game.tourRegionFandom[regionId],
+    });
+    if (!game.debuted) { showToast("투어는 데뷔 후 출발할 수 있어요"); return; }
+    if (teamFandom(game) < region.reqTeamFandom) {
+      showToast(`${region.label} 조건: 팀 팬덤 ${region.reqTeamFandom} 이상 (현재 ${Math.floor(teamFandom(game))})`);
+      return;
+    }
+    if (game.staff.manager < region.reqManager) {
+      showToast(`${region.label}은 매니저 Lv.${region.reqManager} 이상이 필요해요. 회사 메뉴에서 섭외하세요`);
+      return;
+    }
+    if (game.lastTourDay > 0 && game.day - game.lastTourDay < TOUR_COOLDOWN) {
+      showToast(`투어 쿨다운 중이에요. 다음 투어까지 ${TOUR_COOLDOWN - (game.day - game.lastTourDay)}일 남았어요`);
+      return;
+    }
+    if (game.money < preview.cost) { showToast(`${region.label} 비용 ${fmtMoney(preview.cost)}이 부족해요`); return; }
+    const avgFatigue = game.members.reduce((sum, m) => sum + m.fatigue, 0) / Math.max(1, game.members.length);
+    if (avgFatigue >= 90) { showToast("멤버들 피로가 너무 쌓였어요. 휴식 후 투어를 떠나세요"); return; }
+    sound(sfx.fanfare);
+    setPanel(null);
+    // 비용을 먼저 내고 투어 기간만큼 날짜를 진행한다 (스케줄·수익·납부·차트는 공통 경로)
+    const paid: GameState = {
+      ...game, money: game.money - preview.cost,
+      counters: bumpCounter(game, `tour_start_${regionId}`),
+      log: [`${region.label} 출발! 비용 -${preview.cost}만원${preview.managerCostOff > 0 ? ` (매니저 할인 -${preview.managerCostOff}만원)` : ""} · ${region.days}일 일정 (${region.place})`, ...game.log].slice(0, 40),
+    };
+    const { state, bill, charts } = advanceDays(paid, region.days);
+    setGame(state);
+    const wRoll = Math.random();
+    setWeather(wRoll < 0.55 ? "sunny" : wRoll < 0.75 ? "cloudy" : wRoll < 0.92 ? "rain" : "snow");
+    setTeleport({ x: 26, z: 19.4, nonce: ++teleportSeq.current });
+    if (state.gameOver) {
+      sound(sfx.bad); stopPerformance();
+      if (!state.endingsSeen.includes("bankrupt")) {
+        setGame({ ...state, endingsSeen: [...state.endingsSeen, "bankrupt"], endingId: "bankrupt" });
+      }
+      return;
+    }
+    if (bill) setBillNotice(bill);
+    const latestChart = charts[charts.length - 1] ?? null;
+    if (latestChart && state.debuted) setChartNotice(latestChart);
+    // 투어 현지 이벤트가 돌발 이벤트를 대신한다
+    setTourPending(regionId);
+    showToast(`${region.label} 도착! 현지 핵심 일정을 골라주세요`);
+  };
+  const finishTourChoice = (choice: TourChoice) => {
+    const regionId = tourPending;
+    setTourPending(null);
+    if (!regionId) return;
+    const region = tourRegionOf(regionId);
+    const preview = tourPreview(region, {
+      teamFandom: teamFandom(game), fame: game.fame,
+      manager: game.staff.manager, regionFandom: game.tourRegionFandom[regionId],
+    });
+    const avgOf = (k: "vocal" | "dance" | "charm") =>
+      game.members.reduce((sum, m) => sum + m[k], 0) / Math.max(1, game.members.length);
+    let success: boolean | null = null;
+    if (choice.stat) {
+      const prob = clamp(0.35 + avgOf(choice.stat) / 140, 0.35, 0.92);
+      success = Math.random() < prob;
+    }
+    const rollMult = success === null ? 1 : success ? 1.25 : 0.8;
+    const revenue = Math.round(preview.revenue * choice.revenueMult * rollMult);
+    const fandomGain = Math.round(preview.fandomGain * choice.fandomMult * (success === null ? 1 : success ? 1.2 : 0.85));
+    const fameGain = choice.fameGain + (success ? 4 : 0);
+    const fatigueGain = preview.fatigue + choice.fatigue;
+    // 현지 굿즈 판매: 재고가 있으면 팀 팬덤·일정 배율만큼 팔린다
+    const merchStock = { ...game.merchStock };
+    let merchSold = 0;
+    let merchRevenue = 0;
+    const merchDemand = Math.round((4 + teamFandom(game) / 35) * choice.merchBoost);
+    for (const item of MERCH_ITEMS) {
+      const have = merchStock[item.id] ?? 0;
+      if (have <= 0) continue;
+      const units = Math.min(have, Math.round(merchDemand * item.weight));
+      if (units > 0) {
+        merchStock[item.id] = have - units;
+        merchSold += units;
+        merchRevenue += units * item.price;
+      }
+    }
+    sound(success === false ? sfx.pop : sfx.fanfare);
+    const withFan = withFandomGain(game, fandomGain);
+    const totalRevenue = revenue + merchRevenue;
+    setGame({
+      ...game,
+      money: game.money + totalRevenue, totalEarned: game.totalEarned + totalRevenue,
+      fame: clamp(game.fame + fameGain, 0, 3000),
+      fandom: withFan.fandom,
+      members: withFan.members.map((m) => ({
+        ...m,
+        fatigue: clamp(m.fatigue + fatigueGain, 0, 100),
+        affection: clamp(m.affection + choice.affection, 0, 100),
+      })),
+      merchStock,
+      lastTourDay: game.day, tourCount: game.tourCount + 1,
+      tourHistory: [...game.tourHistory.slice(-29), {
+        region: regionId, day: game.day, revenue: totalRevenue, fandomGain, choice: choice.title,
+      }],
+      tourRegionFandom: {
+        ...game.tourRegionFandom,
+        [regionId]: game.tourRegionFandom[regionId] + fandomGain,
+      },
+      weekPromoDays: game.weekPromoDays + region.days,
+      counters: {
+        ...bumpCounter(game, "tour"),
+        [`tour_${regionId}`]: (game.counters[`tour_${regionId}`] ?? 0) + 1,
+        merch_sold: (game.counters.merch_sold ?? 0) + merchSold,
+      },
+      log: [`${region.label} 완료 — ${choice.title}${success === null ? "" : success ? " 대성공!" : " 아쉬운 결과…"} 수익 +${revenue}만원${merchSold > 0 ? ` · 굿즈 ${merchSold}개 판매 +${merchRevenue}만원` : ""} · 지역 팬덤 +${fandomGain} · 인지도 +${fameGain} · 전 멤버 피로 +${fatigueGain}`, ...game.log].slice(0, 40),
+    });
+    setResultMsg({
+      title: `${region.label} 완료!`,
+      body: `${choice.title}${success === null ? "을(를) 마쳤어요." : success ? " 대성공! 현지 팬들이 열광했어요." : "은(는) 아쉬웠지만 무사히 마쳤어요."}\n수익 +${revenue}만원${merchSold > 0 ? ` · 굿즈 ${merchSold}개 판매 +${merchRevenue}만원` : " · 굿즈 재고가 없어 판매는 없었어요"} · 지역 팬덤 +${fandomGain} · 인지도 +${fameGain} · 전 멤버 피로 +${fatigueGain} · 호감도 +${choice.affection}\n다음 투어는 ${TOUR_COOLDOWN}일 쿨다운 후 출발할 수 있어요. 공연장 앞 투어 포스터도 확인해보세요.`,
+      ok: success !== false,
+    });
+    startPerformance(12);
   };
 
   // 대표 직접 홍보: 스태프가 없을 때는 대표가 아이돌을 데리고 다니며 홍보한다 (하루 1회).
@@ -1959,6 +2232,9 @@ ${rewardText}`, ok: result.score >= 50 });
     { id: "m_story", label: "스토리 4장 완료", cur: game.storyDone.length, target: 4, reward: 150 },
     { id: "m_chart1", label: "주간 차트 1위", cur: game.chartHistory.filter((c) => c.rank === 1).length, target: 1, reward: 200 },
     { id: "m_fansign2", label: "팬사인회 3회", cur: game.fansignCount, target: 3, reward: 150 },
+    { id: "m_talkshow", label: "토크쇼 출연 3회", cur: game.talkShowCount, target: 3, reward: 150 },
+    { id: "m_cfshoot", label: "CF 촬영 3회", cur: game.cfShootCount, target: 3, reward: 200 },
+    { id: "m_tour", label: "부산·제주 투어 2회", cur: game.tourCount, target: 2, reward: 250 },
   ];
   const claimMission = (id: string, reward: number) => {
     sound(sfx.coin);
@@ -2216,7 +2492,7 @@ ${rewardText}`, ok: result.score >= 50 });
       else if (zid === "cafe") openFun("cafe");
       else if (zid === "shop") openFun("shop");
       else if (zid === "park") openFun("photo");
-      else if (zid === "broadcast") startAudition();
+      else if (zid === "broadcast") setPanel("broadcast");
       else if (zid === "venue") setPanel("minigame");
     }
   };
@@ -2272,6 +2548,7 @@ ${rewardText}`, ok: result.score >= 50 });
     fun: "즐길거리",
     offers: "CF · 섭외 오퍼",
     fandom: "팬덤 경제 · 차트/팬사인회/굿즈샵",
+    broadcast: "방송 · CF · 투어",
   };
   const timeLabel = night ? "밤" : timePhase < 0.38 ? "아침" : timePhase < 0.68 ? "낮" : "노을";
   const TimeIcon = timeLabel === "밤" ? Moon : timeLabel === "노을" ? Sunset : Sun;
@@ -2381,6 +2658,9 @@ ${rewardText}`, ok: result.score >= 50 });
               <li><b>경영</b>: 매월 임대료·공과금·월급·생활비 납부. 자산이 마이너스가 되면 게임오버예요.</li>
               <li><b>멤버 애착</b>: 멤버마다 성격·관심사 기반 개인 스토리 3단계가 열려요. 선택으로 호감도·충성도·능력치·개인 팬덤이 변하고, 호감도가 높으면 연습 효율이 올라요.</li>
               <li><b>팬덤 경제</b>: 데뷔 후 팬사인회(팀 팬덤 비례 수익, 7일 쿨다운)와 굿즈 제작/재고/일일 판매, 라이벌 주간 차트 대결(앨범·홍보·팬덤 증가로 순위·보상)이 열려요. 메뉴 → 팬덤에서 확인하세요.</li>
+              <li><b>토크쇼</b>: 메뉴 → 방송·투어에서 데뷔 멤버를 골라 출연해요. MC 질문 답변(성격 궁합·매력·호감도)과 리액션 타이밍으로 점수가 정해지고, 성공하면 인지도·개인 팬덤·출연료, 실패하면 밈 인지도만 조금 올라요. 쿨다운 {TALKSHOW_COOLDOWN}일.</li>
+              <li><b>CF 촬영</b>: CF 섭외를 수락하면 포즈 선택+셔터 타이밍 촬영 미니게임을 거쳐 등급(S~C)별 보수 배율이 정해지고, 완성된 광고가 거리 광고판에 기간 동안 걸려 모델 개인 팬덤이 매일 올라요. 비CF 섭외는 기존처럼 즉시 완료돼요.</li>
+              <li><b>부산·제주 투어</b>: 메뉴 → 방송·투어에서 지역·비용·기간·조건(팀 팬덤/매니저)을 확인하고 출발해요. 현지 일정 선택으로 지역 팬덤·인지도·수익·굿즈 판매가 달라지고, 쿨다운 {TOUR_COOLDOWN}일과 완료 기록이 남아요.</li>
               <li><b>곡 커스터마이징</b>: 앨범 발매 시 곡 제목과 장르 믹스(댄스/발라드/힙합)를 정해요. 멤버 강점·주간 트렌드와 맞으면 곡 평가 보너스가 붙어요.</li>
             </ul>
           </div>
@@ -2562,6 +2842,17 @@ ${rewardText}`, ok: result.score >= 50 });
               accessory={game.equippedAccessory}
               stageEquipped={game.stageEquipped}
               festivalColor={festivalForDay(game.day).color}
+              billboard={game.cfBillboard && game.cfBillboard.endDay >= game.day ? {
+                memberName: game.cfBillboard.memberName, brand: game.cfBillboard.brand,
+                grade: game.cfBillboard.grade, hair: game.cfBillboard.hair,
+                outfit: game.cfBillboard.outfit, skin: game.cfBillboard.skin,
+                daysLeft: game.cfBillboard.endDay - game.day + 1,
+              } : null}
+              tourPoster={game.tourHistory.length > 0 ? {
+                regionLabel: tourRegionOf(game.tourHistory[game.tourHistory.length - 1]!.region).label,
+                groupName: game.groupName,
+                recent: game.day - game.tourHistory[game.tourHistory.length - 1]!.day <= 14,
+              } : null}
               teleport={teleport}
               joystickRef={joystickRef}
               onPrompt={setPrompt}
@@ -2671,6 +2962,7 @@ ${rewardText}`, ok: result.score >= 50 });
                     { key: "fun" as const, label: "즐길거리", icon: PartyPopper, hot: false },
                     { key: "offers" as const, label: game.offers.length > 0 ? `섭외 ${game.offers.length}!` : "섭외", icon: Megaphone, hot: game.offers.length > 0 },
                     { key: "fandom" as const, label: game.debuted && daysToChart(game.day) <= 1 ? "팬덤·차트!" : "팬덤", icon: Heart, hot: game.debuted && daysToChart(game.day) <= 1 },
+                    { key: "broadcast" as const, label: game.cfBillboard ? "방송·투어!" : "방송·투어", icon: Tv, hot: !!game.cfBillboard },
                   ]).map(({ key, label, icon: Icon, hot }) => (
                     <button key={key} type="button" aria-label={`${label} 열기`}
                       onClick={() => { sound(sfx.pop); setMenuOpen(false); setPanel(key); }}
@@ -2789,6 +3081,24 @@ ${rewardText}`, ok: result.score >= 50 });
                   )}
                   {panel === "fandom" && (
                     <FandomPanel game={game} onFansign={holdFansign} onProduce={produceMerch} />
+                  )}
+                  {panel === "broadcast" && (
+                    <BroadcastPanel
+                      game={{
+                        day: game.day, money: game.money, debuted: game.debuted, groupName: game.groupName,
+                        fame: game.fame, teamFandom: teamFandom(game), manager: game.staff.manager,
+                        members: game.members,
+                        lastTalkShowDay: game.lastTalkShowDay, talkShowCount: game.talkShowCount,
+                        cfBillboard: game.cfBillboard, cfShootCount: game.cfShootCount,
+                        lastTourDay: game.lastTourDay, tourCount: game.tourCount,
+                        tourHistory: game.tourHistory, tourRegionFandom: game.tourRegionFandom,
+                        merchStockTotal: MERCH_ITEMS.reduce((sum, item) => sum + (game.merchStock[item.id] ?? 0), 0),
+                      }}
+                      onStartTalkShow={startTalkShow}
+                      onAudition={startAudition}
+                      onStartTour={startTour}
+                      onGoBillboard={goBillboard}
+                    />
                   )}
                   {panel === "company" && (
                     <CompanyPanel game={game} onStaff={buyStaff} onFacility={buyFacility}
@@ -3043,6 +3353,37 @@ ${rewardText}`, ok: result.score >= 50 });
               </button>
             </div>
           </div>
+        )}
+
+        {talkShowMemberId && (() => {
+          const member = game.members.find((m) => m.id === talkShowMemberId);
+          if (!member) return null;
+          return (
+            <TalkShowModal member={member} groupName={game.groupName}
+              onFinish={finishTalkShow} onClose={() => setTalkShowMemberId(null)} />
+          );
+        })()}
+
+        {cfShootOfferId && (() => {
+          const offer = game.offers.find((o) => o.id === cfShootOfferId);
+          const member = offer ? game.members.find((m) => m.id === offer.memberId) : undefined;
+          if (!offer || !member) return null;
+          return (
+            <CfShootModal member={member} brand={offer.brand}
+              baseReward={offer.reward} baseFandom={offer.fandomGain}
+              onFinish={finishCfShoot} onClose={() => setCfShootOfferId(null)} />
+          );
+        })()}
+
+        {tourPending && (
+          <TourEventModal region={tourRegionOf(tourPending)} groupName={game.groupName}
+            avgStats={{
+              vocal: game.members.reduce((sum, m) => sum + m.vocal, 0) / Math.max(1, game.members.length),
+              dance: game.members.reduce((sum, m) => sum + m.dance, 0) / Math.max(1, game.members.length),
+              charm: game.members.reduce((sum, m) => sum + m.charm, 0) / Math.max(1, game.members.length),
+            }}
+            merchStockTotal={MERCH_ITEMS.reduce((sum, item) => sum + (game.merchStock[item.id] ?? 0), 0)}
+            onChoose={finishTourChoice} />
         )}
 
         {toast && (
@@ -4126,15 +4467,19 @@ function OffersPanel({ game, onAccept, onDecline, onManualPromo }: {
                     <p className="font-display text-[16px] leading-tight">{o.memberName} · {o.kind}</p>
                     <p className="text-[12px] font-bold text-[#8a7a88]">{o.brand} · {o.expiresDay - game.day}일 안에 결정하세요</p>
                     <p className="mt-0.5 text-[12.5px] font-bold text-[#e5484d]">
-                      보수 {o.reward}만원 · 개인 팬덤 +{o.fandomGain} · 인지도 +{o.fameGain} · 피로 +{o.fatigue}
+                      {o.kind === "CF 촬영"
+                        ? `기본 보수 ${o.reward}만원 · 개인 팬덤 +${o.fandomGain} · 촬영 등급(S ×1.6~C ×0.75)에 따라 배율 적용 · 광고판 게시`
+                        : `보수 ${o.reward}만원 · 개인 팬덤 +${o.fandomGain} · 인지도 +${o.fameGain} · 피로 +${o.fatigue}`}
                     </p>
                   </div>
                 </div>
                 <div className="mt-2.5 flex gap-1.5">
                   <button type="button" onClick={() => onAccept(o.id)}
-                    aria-label={`${o.memberName} ${o.kind} 섭외 수락, 보수 ${o.reward}만원`}
+                    aria-label={o.kind === "CF 촬영"
+                      ? `${o.memberName} ${o.brand} CF 촬영하러 가기, 기본 보수 ${o.reward}만원`
+                      : `${o.memberName} ${o.kind} 섭외 수락, 보수 ${o.reward}만원`}
                     className="flex-1 rounded-full bg-gradient-to-r from-[#ff5a76] to-[#ff9e6b] py-2.5 font-display text-[15px] text-white active:scale-95">
-                    수락하기
+                    {o.kind === "CF 촬영" ? "촬영하러 가기" : "수락하기"}
                   </button>
                   <button type="button" onClick={() => onDecline(o.id)}
                     aria-label={`${o.memberName} ${o.kind} 섭외 거절`}

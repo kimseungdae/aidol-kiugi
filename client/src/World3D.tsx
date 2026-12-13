@@ -29,6 +29,10 @@ interface WorldProps {
   accessory: string;
   stageEquipped: Record<string, string>;
   festivalColor: string;
+  // CF 촬영 완료 후 거리 포스터 보드 광고판에 걸리는 광고 (기간 만료 시 null)
+  billboard: { memberName: string; brand: string; grade: string; hair: string; outfit: string; skin: string; daysLeft: number } | null;
+  // 공연장 앞 투어 포스터 (최근 투어 완료 시 갱신, 없으면 투어 안내)
+  tourPoster: { regionLabel: string; groupName: string; recent: boolean } | null;
   teleport: { x: number; z: number; nonce: number } | null;
   joystickRef: MutableRefObject<{ x: number; y: number }>;
   onPrompt: (p: InteractPrompt | null) => void;
@@ -1331,22 +1335,108 @@ export function World3D(props: WorldProps) {
     busStop.add(box(2.6, 0.13, 0.65, "#a9714b", 0, 0.55, 0.3, 0.8));
     world.add(busStop);
     circles.push({ x: SCOUT_POS.x, z: SCOUT_POS.z - 0.9, r: 0.45 });
-    // 포스터 보드 (홍보 자리)
-    const posterTex = canvasTexture(256, 340, (g, w, h) => {
-      g.fillStyle = "#2b2430"; g.fillRect(0, 0, w, h);
-      g.fillStyle = "#ff5a76"; g.beginPath(); g.arc(w / 2, 118, 74, 0, Math.PI * 2); g.fill();
-      g.fillStyle = "#ffe3d3"; g.beginPath(); g.arc(w / 2, 108, 46, 0, Math.PI * 2); g.fill();
-      g.fillStyle = "#6b4226"; g.beginPath(); g.arc(w / 2, 88, 48, Math.PI, Math.PI * 2); g.fill();
-      g.fillStyle = "#ffd166"; g.font = "bold 44px 'Malgun Gothic', sans-serif"; g.textAlign = "center";
-      g.fillText("신인 데뷔!", w / 2, 248);
-      g.fillStyle = "#ffffff"; g.font = "bold 30px 'Malgun Gothic', sans-serif";
-      g.fillText("응원해 주세요", w / 2, 296);
-    });
+    // 포스터 보드 = CF 광고판: 촬영 완료 광고가 기간 동안 걸리고, 만료되면 기본 포스터로 돌아간다
+    const billboardCanvas = document.createElement("canvas");
+    billboardCanvas.width = 256; billboardCanvas.height = 340;
+    const billboardTex = new THREE.CanvasTexture(billboardCanvas);
+    billboardTex.colorSpace = THREE.SRGBColorSpace;
+    billboardTex.anisotropy = 4;
+    const drawBillboard = (bb: WorldProps["billboard"]) => {
+      const g = billboardCanvas.getContext("2d")!;
+      const w = 256, h = 340;
+      g.textAlign = "center";
+      if (!bb) {
+        g.fillStyle = "#2b2430"; g.fillRect(0, 0, w, h);
+        g.fillStyle = "#ff5a76"; g.beginPath(); g.arc(w / 2, 118, 74, 0, Math.PI * 2); g.fill();
+        g.fillStyle = "#ffe3d3"; g.beginPath(); g.arc(w / 2, 108, 46, 0, Math.PI * 2); g.fill();
+        g.fillStyle = "#6b4226"; g.beginPath(); g.arc(w / 2, 88, 48, Math.PI, Math.PI * 2); g.fill();
+        g.fillStyle = "#ffd166"; g.font = "bold 44px 'Malgun Gothic', sans-serif";
+        g.fillText("신인 데뷔!", w / 2, 248);
+        g.fillStyle = "#ffffff"; g.font = "bold 30px 'Malgun Gothic', sans-serif";
+        g.fillText("응원해 주세요", w / 2, 296);
+      } else {
+        const grad = g.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, bb.outfit); grad.addColorStop(1, "#2b2430");
+        g.fillStyle = grad; g.fillRect(0, 0, w, h);
+        g.strokeStyle = "#ffd166"; g.lineWidth = 8; g.strokeRect(8, 8, w - 16, h - 16);
+        // 모델 일러스트 (머리색/피부/의상 색 반영)
+        g.fillStyle = bb.skin; g.beginPath(); g.arc(w / 2, 112, 48, 0, Math.PI * 2); g.fill();
+        g.fillStyle = bb.hair; g.beginPath(); g.arc(w / 2, 92, 50, Math.PI, Math.PI * 2); g.fill();
+        g.fillRect(w / 2 - 50, 92, 16, 62); g.fillRect(w / 2 + 34, 92, 16, 62);
+        g.fillStyle = "#33222e";
+        g.beginPath(); g.arc(w / 2 - 17, 114, 4.5, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.arc(w / 2 + 17, 114, 4.5, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = "#b83a5c"; g.lineWidth = 4;
+        g.beginPath(); g.arc(w / 2, 126, 13, 0.15 * Math.PI, 0.85 * Math.PI); g.stroke();
+        g.fillStyle = "rgba(255,255,255,0.92)";
+        g.beginPath(); g.moveTo(w / 2 - 52, h); g.quadraticCurveTo(w / 2, 150, w / 2 + 52, h); g.closePath(); g.fill();
+        g.fillStyle = "#ffd166"; g.font = "bold 25px 'Malgun Gothic', sans-serif";
+        g.fillText(`${bb.grade}등급 CF`, w / 2, 34);
+        g.fillStyle = "#ffffff"; g.font = "bold 40px 'Malgun Gothic', sans-serif";
+        g.fillText(bb.brand, w / 2, 238);
+        g.font = "bold 30px 'Malgun Gothic', sans-serif";
+        g.fillText(`모델 ${bb.memberName}`, w / 2, 280);
+        g.fillStyle = "#ffd166"; g.font = "bold 23px 'Malgun Gothic', sans-serif";
+        g.fillText(`광고 ${bb.daysLeft}일 남음`, w / 2, 314);
+      }
+      billboardTex.needsUpdate = true;
+    };
+    drawBillboard(null);
     const poster = mesh(new THREE.PlaneGeometry(1.9, 2.55),
-      new THREE.MeshStandardMaterial({ map: posterTex, roughness: 0.6 }), 14, 1.75, 3.15, false);
+      new THREE.MeshStandardMaterial({ map: billboardTex, roughness: 0.6 }), 14, 1.75, 3.15, false);
     world.add(poster);
     const posterBack = addBox(world, box(2.1, 2.75, 0.14, "#5c4a58", 14, 1.7, 3.05, 0.7), true);
     registerOccluder([poster, posterBack], { x1: 12.95, z1: 2.95, x2: 15.05, z2: 3.25, y1: 0.3, y2: 3.1 });
+    const billboardSign = signPlane("CF 광고판", 1.9, 0.5, "#f59e0b", "#ffffff", 54);
+    billboardSign.position.set(14, 3.32, 3.12);
+    world.add(billboardSign);
+    registerOccluder([billboardSign], { x1: 13.05, z1: 2.95, x2: 14.95, z2: 3.25, y1: 3.05, y2: 3.6 });
+
+    // 투어 포스터 보드 (공연장 앞): 평소엔 전국 투어 안내, 투어 완료 후엔 완료 포스터로 갱신
+    const tourCanvas = document.createElement("canvas");
+    tourCanvas.width = 256; tourCanvas.height = 340;
+    const tourTex = new THREE.CanvasTexture(tourCanvas);
+    tourTex.colorSpace = THREE.SRGBColorSpace;
+    tourTex.anisotropy = 4;
+    const drawTourPoster = (tp: WorldProps["tourPoster"]) => {
+      const g = tourCanvas.getContext("2d")!;
+      const w = 256, h = 340;
+      const grad = g.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, "#0c4a6e"); grad.addColorStop(0.65, "#14b8a6"); grad.addColorStop(1, "#ffd166");
+      g.fillStyle = grad; g.fillRect(0, 0, w, h);
+      g.fillStyle = "rgba(255,255,255,0.9)";
+      g.beginPath(); g.arc(196, 58, 26, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "rgba(255,255,255,0.55)";
+      g.beginPath(); g.ellipse(70, 76, 42, 15, 0, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.ellipse(112, 62, 32, 12, 0, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "rgba(12,74,110,0.85)";
+      g.beginPath(); g.moveTo(0, 252); g.quadraticCurveTo(64, 222, 128, 252);
+      g.quadraticCurveTo(192, 282, 256, 252); g.lineTo(256, 340); g.lineTo(0, 340); g.closePath(); g.fill();
+      g.textAlign = "center";
+      g.fillStyle = "#ffd166"; g.font = "bold 30px 'Malgun Gothic', sans-serif";
+      g.fillText("전국 투어", w / 2, 128);
+      g.fillStyle = "#ffffff"; g.font = "bold 42px 'Malgun Gothic', sans-serif";
+      if (tp && tp.recent) {
+        g.fillText(tp.regionLabel, w / 2, 180);
+        g.font = "bold 27px 'Malgun Gothic', sans-serif";
+        g.fillText(`${tp.groupName} 완료!`, w / 2, 222);
+      } else {
+        g.fillText("부산 · 제주", w / 2, 180);
+        g.font = "bold 25px 'Malgun Gothic', sans-serif";
+        g.fillText("메뉴 → 방송·투어", w / 2, 222);
+      }
+      tourTex.needsUpdate = true;
+    };
+    drawTourPoster(null);
+    const tourPosterMesh = mesh(new THREE.PlaneGeometry(1.9, 2.55),
+      new THREE.MeshStandardMaterial({ map: tourTex, roughness: 0.6 }), 21.5, 1.75, 18.55, false);
+    world.add(tourPosterMesh);
+    const tourPosterBack = addBox(world, box(2.1, 2.75, 0.14, "#0c4a6e", 21.5, 1.7, 18.45, 0.7), true);
+    registerOccluder([tourPosterMesh, tourPosterBack], { x1: 20.45, z1: 18.35, x2: 22.55, z2: 18.65, y1: 0.3, y2: 3.1 });
+    const tourSign = signPlane("투어 안내", 1.9, 0.5, "#0ea5e9", "#ffffff", 54);
+    tourSign.position.set(21.5, 3.32, 18.52);
+    world.add(tourSign);
+    registerOccluder([tourSign], { x1: 20.55, z1: 18.35, x2: 22.45, z2: 18.65, y1: 3.05, y2: 3.6 });
     // 자판기
     const vending = addBox(world, box(1.15, 2.1, 0.8, "#e5484d", -18.6, 1.05, 3.6, 0.5), true);
     registerOccluder([vending], { x1: -19.18, z1: 3.2, x2: -18.02, z2: 4.0, y1: 0, y2: 2.1 });
@@ -2269,6 +2359,8 @@ export function World3D(props: WorldProps) {
     let posReportTimer = 0;
     let initialMemberSync = true;
     let lastDecorKey = "";
+    let lastBillboardKey = "";
+    let lastTourPosterKey = "";
     const camPos = new THREE.Vector3(0, 15, 13);
     const tmpV = new THREE.Vector3();
     const frustum = new THREE.Frustum();
@@ -2315,6 +2407,16 @@ export function World3D(props: WorldProps) {
               else if (i % 2 === 0) { m.color.set(pr.festivalColor); m.emissive.set(pr.festivalColor); }
             });
           }
+        }
+
+        // ---- CF 광고판 · 투어 포스터 동기화 (바뀔 때만 다시 그림) ----
+        {
+          const bb = pr.billboard;
+          const bbKey = bb ? `${bb.memberName}|${bb.brand}|${bb.grade}|${bb.hair}|${bb.outfit}|${bb.skin}|${bb.daysLeft}` : "";
+          if (bbKey !== lastBillboardKey) { lastBillboardKey = bbKey; drawBillboard(bb); }
+          const tp = pr.tourPoster;
+          const tpKey = tp ? `${tp.regionLabel}|${tp.groupName}|${tp.recent}` : "";
+          if (tpKey !== lastTourPosterKey) { lastTourPosterKey = tpKey; drawTourPoster(tp); }
         }
 
         // ---- 멤버 리그 동기화 ----

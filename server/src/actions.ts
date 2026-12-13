@@ -39,7 +39,7 @@ const memberSchema = candidateSchema.extend({
 });
 
 const stateSchema = z.object({
-  version: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7)]),
+  version: z.union([z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8)]),
   money: z.number().min(-1e7).max(1e9),
   day: z.number().int().min(1).max(100000),
   fame: z.number().min(0).max(100000),
@@ -201,6 +201,26 @@ const stateSchema = z.object({
     albums: z.number().int().min(0).max(1000),
   }).optional(),
   weekPromoDays: z.number().min(0).max(1000).optional(),
+  // 방송·CF·투어 증분 (v8) — 구 세이브 마이그레이션 위해 전부 optional
+  lastTalkShowDay: z.number().int().min(0).max(100000).optional(),
+  talkShowCount: z.number().int().min(0).max(100000).optional(),
+  cfBillboard: z.object({
+    memberId: z.string().max(60), memberName: z.string().max(12), brand: z.string().max(30),
+    grade: z.string().max(4), score: z.number().min(0).max(100),
+    startDay: z.number().int().min(1), endDay: z.number().int().min(1),
+    hair: z.string().max(20), outfit: z.string().max(20), skin: z.string().max(20),
+  }).nullable().optional(),
+  cfShootCount: z.number().int().min(0).max(100000).optional(),
+  lastTourDay: z.number().int().min(0).max(100000).optional(),
+  tourCount: z.number().int().min(0).max(100000).optional(),
+  tourHistory: z.array(z.object({
+    region: z.enum(["busan", "jeju"]), day: z.number().int().min(1),
+    revenue: z.number().min(0).max(1000000), fandomGain: z.number().min(0).max(100000),
+    choice: z.string().max(40),
+  })).max(30).optional(),
+  tourRegionFandom: z.object({
+    busan: z.number().min(0).max(100000), jeju: z.number().min(0).max(100000),
+  }).optional(),
 });
 
 export const Actions = {
