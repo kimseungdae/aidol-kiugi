@@ -475,14 +475,14 @@ export function tourPreview(
   const managerCostOff = Math.round(region.baseCost * input.manager * 0.12);
   const regionFandomBonus = Math.round(Math.min(60, input.regionFandom * 0.25));
   const revenue = Math.round(
-    (region.baseRevenue + input.teamFandom * 0.45 + input.fame * 0.12 + regionFandomBonus)
+    (region.baseRevenue + Math.sqrt(input.teamFandom) * 4 + input.fame * 0.07 + regionFandomBonus)
     * (1 + input.manager * 0.15),
   );
   const managerRevenueUp = Math.round(revenue - revenue / (1 + input.manager * 0.15));
   return {
     cost: region.baseCost - managerCostOff,
     revenue,
-    fandomGain: Math.round(region.baseFandom + input.teamFandom * 0.05),
+    fandomGain: Math.round(region.baseFandom + Math.min(25, input.teamFandom * 0.01)),
     fatigue: Math.max(8, region.fatigue - input.manager * 3),
     managerCostOff, managerRevenueUp,
     managerFatigueOff: input.manager * 3,

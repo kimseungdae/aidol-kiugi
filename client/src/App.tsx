@@ -122,13 +122,13 @@ interface GameState {
 const START_MONEY = 500; // 만원
 // 건물 단계: 반지하에서 시작해 돈 벌어 이사한다. 임대료·연습 환경·섭외 조건이 단계별로 달라진다.
 const BUILDINGS = [
-  { name: "반지하 연습실", rent: 40, moveCost: 0, practiceMult: 1, offerMult: 1,
+  { name: "반지하 연습실", rent: 30, moveCost: 0, practiceMult: 1, offerMult: 1,
     desc: "곰팡이 냄새 나는 반지하. 임대료는 싸지만 연습 환경이 열악해요." },
-  { name: "작은 사무실", rent: 90, moveCost: 300, practiceMult: 1.12, offerMult: 1.1,
+  { name: "작은 사무실", rent: 80, moveCost: 300, practiceMult: 1.12, offerMult: 1.1,
     desc: "햇빛 드는 작은 사무실. 연습 효율과 회사 이미지가 올라요." },
-  { name: "중형 빌딩", rent: 190, moveCost: 1200, practiceMult: 1.28, offerMult: 1.3,
+  { name: "중형 빌딩", rent: 170, moveCost: 1200, practiceMult: 1.28, offerMult: 1.3,
     desc: "번듯한 빌딩 한 층. 방송·CF 섭외가 눈에 띄게 늘어요." },
-  { name: "대형 사옥", rent: 380, moveCost: 3500, practiceMult: 1.5, offerMult: 1.6,
+  { name: "대형 사옥", rent: 340, moveCost: 3500, practiceMult: 1.5, offerMult: 1.6,
     desc: "대형 기획사 사옥. 연습 환경 최고, 섭외 단가가 확 뛰어요." },
 ] as const;
 const buildingOf = (g: GameState) => BUILDINGS[clamp(g.building, 0, BUILDINGS.length - 1)]!;
@@ -136,7 +136,7 @@ const buildingOf = (g: GameState) => BUILDINGS[clamp(g.building, 0, BUILDINGS.le
 // 그래서 데뷔 전에 충분히 키워두는 게 공략이다.
 const TRAINEE_PRACTICE_MULT = 1.6;
 const DEBUTED_PRACTICE_MULT = 0.22;
-const LIVING_PER_MEMBER = 30;
+const LIVING_PER_MEMBER = 20; // 밸런스 조정: 데뷔 전 장기 연습 파산 구간 완화
 const MAX_MEMBERS = 5;
 // 가위바위보 심리전 밸런스: 6턴 안에 영입 에너지 80.
 // 단서(표정·성격 경향·직전 패턴)를 읽으면 약 6할, 무작위면 약 2할 성공하는 난이도.
@@ -297,9 +297,10 @@ const teamFandom = (g: GameState) => g.members.reduce((sum, m) => sum + m.fandom
 const dailyIncome = (g: GameState) => {
   if (!g.debuted) return 0; // 연습생 때는 수익이 없다
   const alb = latestAlbum(g);
-  const fandomBonus = Math.round(teamFandom(g) / 30) * (g.strategy === "fandom" ? 2 : 1);
+  // 팬덤 보너스는 제곱근으로 완만하게 — 팬덤이 커질수록 수익이 지수적으로 불어나는 눈덩이를 막는다
+  const fandomBonus = Math.round(Math.sqrt(teamFandom(g)) * 1.2 * (g.strategy === "fandom" ? 1.5 : 1));
   if (!alb) return 2 + fandomBonus;
-  return Math.round((g.fame * alb.score) / 220) + fandomBonus;
+  return Math.round((g.fame * alb.score) / 420) + fandomBonus;
 };
 const monthlyBill = (g: GameState) => {
   const staffSalary = g.staff.trainer * 18 + g.staff.manager * 15 + g.staff.promo * 16;
@@ -856,9 +857,9 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
     let income = 0;
     const promoMult = 1 + g.staff.promo * 0.35 + (g.strategy === "broadcast" ? 0.4 : 0);
     if (g.debuted && alb) {
-      const momentum = (alb.score - 55) * 0.055;
+      const momentum = (alb.score - 55) * 0.04;
       const promoBoost = promoMembers.length * 0.35 * promoMult;
-      const decay = promoMembers.length === 0 ? 0.4 : 0.1;
+      const decay = (promoMembers.length === 0 ? 0.4 : 0.1) + g.fame * 0.006; // 인지도 비례 감쇠: 높을수록 빨리 식는다
       g.fame = clamp(g.fame + momentum + promoBoost - decay, 0, 3000);
       income = dailyIncome(g);
     } else if (g.debuted) {
@@ -869,7 +870,7 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
     }
     // 개인 팬덤지수 성장 (데뷔 후에만): 홍보 스케줄 멤버 본인 팬덤이 오르고, 마케팅 실장이 자동 홍보를 더한다
     if (g.debuted) {
-      const promoGain = (g.strategy === "fandom" ? 1.6 : 1.0) * (1 + g.staff.promo * 0.3);
+      const promoGain = (g.strategy === "fandom" ? 1.3 : 0.8) * (1 + g.staff.promo * 0.3);
       for (const m of promoMembers) m.fandom = clamp(m.fandom + promoGain, 0, 100000);
       if (g.staff.promo > 0) {
         const auto = withFandomGain(g, g.staff.promo * 0.9);
@@ -880,12 +881,12 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
         g.members = albumFan.members;
       }
       if (promoMembers.length === 0 && g.staff.promo === 0) {
-        const decayed = withFandomGain(g, -0.35);
+        const decayed = withFandomGain(g, -0.5);
         g.members = decayed.members;
       }
       // 매니저가 공연·방송 일정을 자동 관리해 출연료 보너스가 매일 들어온다
       if (g.staff.manager > 0) {
-        income += Math.round(g.staff.manager * (2 + teamFandom(g) * 0.03));
+        income += Math.round(g.staff.manager * (2 + Math.sqrt(teamFandom(g)) * 0.35));
       }
     }
     g.weekPromoDays += promoMembers.length;
@@ -931,14 +932,14 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
       for (const m of g.members) {
         if (m.fandom < 12 || g.offers.length >= 6) continue;
         if (g.offers.some((o) => o.memberId === m.id)) continue;
-        const chance = Math.min(0.55, (0.14 + m.fandom / 500) * (1 + g.staff.promo * 0.35) * buildingOf(g).offerMult);
+        const chance = Math.min(0.25, (0.14 + m.fandom / 500) * (1 + g.staff.promo * 0.35) * buildingOf(g).offerMult);
         if (Math.random() < chance) {
           const def = pick(OFFER_KINDS);
-          const reward = Math.round(def.base * (0.7 + m.fandom / 90) * (1 + g.staff.manager * 0.2) * buildingOf(g).offerMult * rand(0.85, 1.3));
+          const reward = Math.round(def.base * (0.7 + Math.sqrt(m.fandom) / 16) * (1 + g.staff.manager * 0.2) * buildingOf(g).offerMult * rand(0.85, 1.3));
           g.offers = [...g.offers, {
             id: uid(), memberId: m.id, memberName: m.name,
             kind: def.kind, brand: pick(def.brands),
-            reward, fameGain: Math.round(2 + m.fandom / 25), fandomGain: Math.round(3 + m.fandom / 18),
+            reward, fameGain: Math.round(2 + Math.min(10, m.fandom / 80)), fandomGain: Math.round(3 + Math.min(12, m.fandom / 60)),
             fatigue: def.fatigue, createdDay: g.day, expiresDay: g.day + 5,
           }];
           events.push(`${m.name}에게 ${def.kind} 섭외가 들어왔어요! (보수 ${reward}만원, 섭외 오퍼 메뉴에서 확인)`);
@@ -994,8 +995,8 @@ function advanceDays(input: GameState, days: number): AdvanceResult {
       for (const m of g.members) {
         m.age += 1;
         if (m.age >= DECLINE_AGE) {
-          const charmDrop = m.age >= 30 ? 5 : 3;
-          const danceDrop = m.age >= 30 ? 4 : 2;
+          const charmDrop = m.age >= 30 ? 4 : 2;
+          const danceDrop = m.age >= 30 ? 3 : 1;
           m.charm = clamp(m.charm - charmDrop, 5, 150);
           m.dance = clamp(m.dance - danceDrop, 5, 150);
           events.push(`${m.name} ${m.age}세 — 나이 영향으로 매력 -${charmDrop}, 춤 -${danceDrop} (보컬은 유지)`);
@@ -1583,8 +1584,8 @@ export function App() {
       : "아쉬운 평가… 홍보 없이는 인지도가 빠르게 떨어져요.";
     const title = customTitle.trim().slice(0, 20) || ALBUM_TITLES[game.albums.length % ALBUM_TITLES.length]!;
     const mixLabel = GENRES.map((g) => `${g.label} ${Math.round(normalized[g.key] * 100)}%`).join(" · ");
-    const fameGain = score * 0.35 * (1 + normalized.dance * 0.3);
-    const fandomGain = score * (concept.key === "fresh" ? 0.5 : 0.4) * (1 + normalized.ballad * 0.4);
+    const fameGain = score * 0.18 * (1 + normalized.dance * 0.3);
+    const fandomGain = score * (concept.key === "fresh" ? 0.4 : 0.32) * (1 + normalized.ballad * 0.4);
     sound(score >= 65 ? sfx.fanfare : sfx.coin);
     setPanel(null);
     setGame({
@@ -1592,7 +1593,7 @@ export function App() {
       money: game.money - concept.cost,
       fame: clamp(game.fame + fameGain, 0, 3000),
       ...withFandomGain(game, fandomGain),
-      history: [...game.history.slice(-119), { day: game.day, fame: Math.round(clamp(game.fame + fameGain, 0, 3000) * 10) / 10, income: Math.round((clamp(game.fame + fameGain, 0, 3000) * score) / 220) }],
+      history: [...game.history.slice(-119), { day: game.day, fame: Math.round(clamp(game.fame + fameGain, 0, 3000) * 10) / 10, income: Math.round((clamp(game.fame + fameGain, 0, 3000) * score) / 420) }],
       albums: [...game.albums, { title, concept: concept.label, score, statScore, songScore, day: game.day, review, genreMix: normalized }],
       lastAlbumDay: game.day,
       log: [`앨범 「${title}」(${concept.label} · ${mixLabel}) 발매! 멤버 능력 ${statScore} + 곡 평가 ${songScore}(장르 보너스 ${bonus.total >= 0 ? "+" : ""}${bonus.total}) = 앨범 점수 ${score}. ${review} 주간 차트 점수에도 반영돼요.`, ...game.log].slice(0, 40),

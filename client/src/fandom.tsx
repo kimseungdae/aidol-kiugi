@@ -243,13 +243,13 @@ export function MemberStoryModal({ member, scene, onChoose, onClose }: {
 export const FANSIGN_COOLDOWN = 7;
 export function fansignPreview(teamFandomValue: number, fame: number, memberCount: number) {
   const cost = 40 + memberCount * 10;
-  const attendees = clamp(Math.round(20 + teamFandomValue * 0.8 + fame * 0.3), 0, 400);
-  const ticket = 0.5 + Math.min(1.5, teamFandomValue / 200);
+  const attendees = clamp(Math.round(20 + teamFandomValue * 0.45 + fame * 0.18), 0, 250);
+  const ticket = 0.5 + Math.min(0.7, teamFandomValue / 600);
   const revenue = Math.round(attendees * ticket);
   return {
     cost, attendees, revenue,
     profit: revenue - cost,
-    fandomGain: Math.round(attendees * 0.08),
+    fandomGain: Math.round(attendees * 0.04),
     fameGain: Math.round(3 + attendees / 40),
     fatigue: 18,
   };
@@ -261,13 +261,13 @@ export interface MerchItem {
   weight: number; color: string; desc: string;
 }
 export const MERCH_ITEMS: MerchItem[] = [
-  { id: "merch_photocard", label: "포토카드 세트", batch: 20, cost: 100, price: 9, weight: 0.4, color: "#ff5a76", desc: "멤버별 랜덤 포토카드" },
-  { id: "merch_lightstick", label: "공식 응원봉", batch: 10, cost: 140, price: 26, weight: 0.3, color: "#7c5cff", desc: "공연 필수템" },
-  { id: "merch_album", label: "앨범 굿즈 패키지", batch: 10, cost: 200, price: 38, weight: 0.2, color: "#f59e0b", desc: "앨범+굿즈 한정 패키지" },
-  { id: "merch_hoodie", label: "공식 후디", batch: 5, cost: 220, price: 80, weight: 0.1, color: "#33415e", desc: "시즌 한정 의류" },
+  { id: "merch_photocard", label: "포토카드 세트", batch: 20, cost: 110, price: 8, weight: 0.4, color: "#ff5a76", desc: "멤버별 랜덤 포토카드" },
+  { id: "merch_lightstick", label: "공식 응원봉", batch: 10, cost: 150, price: 21, weight: 0.3, color: "#7c5cff", desc: "공연 필수템" },
+  { id: "merch_album", label: "앨범 굿즈 패키지", batch: 10, cost: 220, price: 31, weight: 0.2, color: "#f59e0b", desc: "앨범+굿즈 한정 패키지" },
+  { id: "merch_hoodie", label: "공식 후디", batch: 5, cost: 260, price: 66, weight: 0.1, color: "#33415e", desc: "시즌 한정 의류" },
 ];
 export const merchDailyDemand = (teamFandomValue: number, fame: number) =>
-  clamp(Math.round(1 + teamFandomValue / 60 + fame / 120), 0, 25);
+  clamp(Math.round(1 + teamFandomValue / 90 + fame / 180), 0, 12);
 
 export function simulateMerchSales(
   stock: Record<string, number>, teamFandomValue: number, fame: number,
@@ -340,15 +340,15 @@ export function settleChart(input: {
   const entries = entriesRaw.map((e, i) => ({ ...e, rank: i + 1 }));
   const rank = entries.find((e) => e.isPlayer)?.rank ?? 4;
   const rewards = [
-    { money: 150, fame: 15, fandom: 20 },
-    { money: 80, fame: 8, fandom: 10 },
-    { money: 40, fame: 4, fandom: 5 },
-    { money: 15, fame: 2, fandom: 2 },
+    { money: 90, fame: 15, fandom: 20 },
+    { money: 50, fame: 8, fandom: 10 },
+    { money: 25, fame: 4, fandom: 5 },
+    { money: 10, fame: 2, fandom: 2 },
   ];
   const reward = input.debuted ? rewards[rank - 1]! : { money: 0, fame: 0, fandom: 0 };
   return {
     week, day: input.day, rank, score: input.debuted ? breakdown.score : 0, entries,
-    rewardMoney: reward.money + Math.round(input.fandom * 0.15),
+    rewardMoney: reward.money + Math.min(60, Math.round(input.fandom * 0.05)),
     rewardFame: reward.fame, rewardFandom: reward.fandom,
     albumScore: breakdown.albumScore, promoDays: breakdown.promoDays,
     fandomGain: breakdown.fandomGain, fameGain: breakdown.fameGain,
